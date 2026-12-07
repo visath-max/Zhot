@@ -4,11 +4,16 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:google_mlkit_image_labeling/google_mlkit_image_labeling.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
+import 'package:intl/intl.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:zhot/data/db/zhot_database.dart';
+import 'package:zhot/data/models/screenshot_category.dart';
 import 'package:zhot/data/models/screenshot_record.dart';
+import 'package:zhot/data/models/study_pack.dart';
 import 'package:zhot/services/gallery_service.dart';
 import 'package:zhot/services/regex_classifier_service.dart';
+import 'package:zhot/services/short_notes_service.dart';
+import 'package:zhot/services/study_note_detector.dart';
 
 @immutable
 class IndexingProgress {
@@ -50,11 +55,15 @@ class AiIndexerService {
     required this.database,
     this.galleryService = const GalleryService(),
     this.classifier = const RegexClassifierService(),
+    this.studyDetector = const StudyNoteDetector(),
+    this.shortNotesService = const ShortNotesService(),
   });
 
   final ZhotDatabase database;
   final GalleryService galleryService;
   final RegexClassifierService classifier;
+  final StudyNoteDetector studyDetector;
+  final ShortNotesService shortNotesService;
 
   static const int batchSize = 20;
 
@@ -71,7 +80,8 @@ class AiIndexerService {
     _isCancelled = false;
 
     final assets = await galleryService.fetchScreenshotAssets();
-    final existingTimestamps = database.getIndexedAssetTimestamps();
+    final existingTimestamps =
+        database.getIndexedAssetTimestamps(source: MediaSource.screenshots);
 
     // 1. Prune records whose underlying screenshots no longer exist on device
     final liveIds = assets.map((a) => a.id).toSet();
@@ -195,10 +205,205 @@ class AiIndexerService {
     return finished;
   }
 
+  /// Scans Camera photos for whiteboards, projector slides, and notebook pages:
+  /// - Skips selfies/food via [StudyNoteDetector] and caches skipped IDs so they
+  ///   are never re-processed.
+  /// - Auto-clusters study photos taken within 60 minutes into Lecture Packs.
+  Future<IndexingProgress> runCameraStudyScan({
+    int maxAgeDays = 90,
+    void Function(IndexingProgress progress)? onProgress,
+    int? maxItemsToScan,
+  }) async {
+    _isCancelled = false;
+
+    final assets = await galleryService.fetchCameraAssets(
+      maxAgeDays: maxAgeDays,
+    );
+    final scannedCache = database.getScannedCameraTimestamps();
+
+    var pending = <AssetEntity>[];
+    for (final asset in assets) {
+      final knownMod = scannedCache[asset.id];
+      final currentMod = asset.modifiedDateTime.millisecondsSinceEpoch;
+      if (knownMod == null || knownMod != currentMod) {
+        pending.add(asset);
+      }
+    }
+
+    if (maxItemsToScan != null && pending.length > maxItemsToScan) {
+      pending = pending.take(maxItemsToScan).toList(growable: false);
+    }
+
+    if (pending.isEmpty) {
+      const done = IndexingProgress.idle;
+      onProgress?.call(done);
+      return done;
+    }
+
+    final textRecognizer = TextRecognizer(script: TextRecognitionScript.latin);
+    final imageLabeler = ImageLabeler(
+      options: ImageLabelerOptions(confidenceThreshold: 0.60),
+    );
+
+    int processed = 0;
+    int newlyFoundBoards = 0;
+    final total = pending.length;
+    const studyBatchSize = 15;
+
+    onProgress?.call(
+      IndexingProgress(
+        isRunning: true,
+        processed: 0,
+        total: total,
+        newlyIndexed: 0,
+        removedStale: 0,
+      ),
+    );
+
+    try {
+      for (int start = 0; start < total; start += studyBatchSize) {
+        if (_isCancelled) break;
+
+        final end =
+            (start + studyBatchSize < total) ? start + studyBatchSize : total;
+        final slice = pending.sublist(start, end);
+        final acceptedRecords = <ScreenshotRecord>[];
+        final inspectedMarkers =
+            <({String assetId, int modifiedAtMs, bool isStudyNote})>[];
+
+        for (final asset in slice) {
+          if (_isCancelled) break;
+
+          bool isStudyNote = false;
+          try {
+            final baseRecord = await _processAsset(
+              asset: asset,
+              textRecognizer: textRecognizer,
+              imageLabeler: imageLabeler,
+              source: MediaSource.cameraStudy,
+            );
+
+            if (baseRecord != null &&
+                studyDetector.isStudyBoardOrNote(
+                  ocrText: baseRecord.ocrText,
+                  visualLabels: baseRecord.visualLabels,
+                  detectedCategory: baseRecord.category,
+                )) {
+              isStudyNote = true;
+              final packId = _resolveOrCreateLecturePack(baseRecord);
+              acceptedRecords.add(
+                ScreenshotRecord(
+                  assetId: baseRecord.assetId,
+                  fileName: baseRecord.fileName,
+                  createdAtMs: baseRecord.createdAtMs,
+                  modifiedAtMs: baseRecord.modifiedAtMs,
+                  fileSizeBytes: baseRecord.fileSizeBytes,
+                  width: baseRecord.width,
+                  height: baseRecord.height,
+                  ocrText: baseRecord.ocrText,
+                  visualLabels: baseRecord.visualLabels,
+                  category: ScreenshotCategory.notes,
+                  sha256Hash: baseRecord.sha256Hash,
+                  isOtp: false,
+                  entities: baseRecord.entities,
+                  indexedAtMs: baseRecord.indexedAtMs,
+                  source: MediaSource.cameraStudy,
+                  packId: packId,
+                ),
+              );
+              newlyFoundBoards++;
+            }
+          } catch (e) {
+            debugPrint('Zhot study scanner skipped ${asset.id}: $e');
+          } finally {
+            inspectedMarkers.add((
+              assetId: asset.id,
+              modifiedAtMs: asset.modifiedDateTime.millisecondsSinceEpoch,
+              isStudyNote: isStudyNote,
+            ));
+            processed++;
+            onProgress?.call(
+              IndexingProgress(
+                isRunning: true,
+                processed: processed,
+                total: total,
+                newlyIndexed: newlyFoundBoards,
+                removedStale: 0,
+              ),
+            );
+          }
+        }
+
+        if (acceptedRecords.isNotEmpty) {
+          database.upsertBatch(acceptedRecords);
+        }
+        if (inspectedMarkers.isNotEmpty) {
+          database.markCameraAssetsScanned(inspectedMarkers);
+        }
+
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+    } finally {
+      try {
+        await textRecognizer.close();
+      } catch (e) {
+        debugPrint('Study TextRecognizer close warning: $e');
+      }
+      try {
+        await imageLabeler.close();
+      } catch (e) {
+        debugPrint('Study ImageLabeler close warning: $e');
+      }
+    }
+
+    final finished = IndexingProgress(
+      isRunning: false,
+      processed: processed,
+      total: total,
+      newlyIndexed: newlyFoundBoards,
+      removedStale: 0,
+    );
+    onProgress?.call(finished);
+    return finished;
+  }
+
+  String _resolveOrCreateLecturePack(ScreenshotRecord record) {
+    final nearby = database.findNearbyStudyPack(
+      record.createdAtMs,
+      windowMinutes: 60,
+    );
+    if (nearby != null) {
+      final updatedMs = record.createdAtMs > nearby.updatedAtMs
+          ? record.createdAtMs
+          : nearby.updatedAtMs;
+      database.upsertStudyPack(nearby.copyWith(updatedAtMs: updatedMs));
+      return nearby.packId;
+    }
+
+    final created = record.createdAt;
+    final suggestedTitle =
+        shortNotesService.suggestTopicTitle([record.ocrText]);
+    final fallbackTitle =
+        'Lecture • ${DateFormat('MMM d, h:mm a').format(created)}';
+    final packId = 'pack_${record.createdAtMs}_${record.assetId.hashCode}';
+
+    database.upsertStudyPack(
+      StudyPack(
+        packId: packId,
+        title: suggestedTitle ?? fallbackTitle,
+        subject: 'General',
+        createdAtMs: record.createdAtMs,
+        updatedAtMs: record.createdAtMs,
+      ),
+    );
+    return packId;
+  }
+
   Future<ScreenshotRecord?> _processAsset({
     required AssetEntity asset,
     required TextRecognizer textRecognizer,
     required ImageLabeler imageLabeler,
+    String source = MediaSource.screenshots,
   }) async {
     final File? file = await asset.file;
     if (file == null || !await file.exists()) {
@@ -262,6 +467,7 @@ class AiIndexerService {
       isOtp: classification.isOtp,
       entities: classification.entities,
       indexedAtMs: DateTime.now().millisecondsSinceEpoch,
+      source: source,
     );
   }
 }

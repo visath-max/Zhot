@@ -12,6 +12,7 @@ import 'package:zhot/core/theme/zhot_colors.dart';
 import 'package:zhot/core/utils/responsive.dart';
 import 'package:zhot/data/models/extracted_entity.dart';
 import 'package:zhot/data/models/screenshot_record.dart';
+import 'package:zhot/data/models/screenshot_reminder.dart';
 import 'package:zhot/state/zhot_controller.dart';
 import 'package:zhot/widgets/screenshot_thumbnail.dart';
 import 'package:zhot/widgets/zhot_shared_widgets.dart';
@@ -155,6 +156,198 @@ class _ScreenshotDetailScreenState extends State<ScreenshotDetailScreen> {
     );
   }
 
+  Future<void> _toggleLock(ScreenshotRecord record) async {
+    final controller = context.read<ZhotController>();
+    final nextLocked = !record.isLocked;
+    controller.setRecordLocked(record.assetId, nextLocked);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            nextLocked
+                ? 'Hidden in Biometric Private Vault'
+                : 'Restored to main Vault',
+          ),
+        ),
+      );
+    if (nextLocked) {
+      Navigator.of(context).pop();
+    }
+  }
+
+  Future<void> _showReminderSheet(ScreenshotRecord record) async {
+    final palette = context.palette;
+    final textTheme = Theme.of(context).textTheme;
+    final controller = context.read<ZhotController>();
+    final existing = controller.getRemindersForAsset(record.assetId);
+    final noteCtrl = TextEditingController();
+
+    Future<void> scheduleAt(DateTime when, BuildContext sheetCtx) async {
+      final note = noteCtrl.text.trim().isNotEmpty
+          ? noteCtrl.text.trim()
+          : '${record.category.shortLabel} Reminder';
+      await controller.scheduleReminder(
+        assetId: record.assetId,
+        scheduledAt: when,
+        note: note,
+      );
+      if (!sheetCtx.mounted) return;
+      Navigator.of(sheetCtx).pop();
+      if (!mounted) return;
+      final label = DateFormat('MMM d, h:mm a').format(when);
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text('Reminder set for $label')));
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: palette.canvas,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (sheetCtx) {
+        final now = DateTime.now();
+        final inTwoHours = now.add(const Duration(hours: 2));
+        final tonightEight = DateTime(now.year, now.month, now.day, 20, 0);
+        final tonightTarget = tonightEight.isAfter(now)
+            ? tonightEight
+            : tonightEight.add(const Duration(days: 1));
+        final tomorrowNine =
+            DateTime(now.year, now.month, now.day + 1, 9, 0);
+
+        return Padding(
+          padding: EdgeInsets.fromLTRB(
+            20,
+            12,
+            20,
+            20 + MediaQuery.of(sheetCtx).viewInsets.bottom,
+          ),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const ZhotSheetHandle(),
+                const SizedBox(height: 16),
+                Text('Set Screenshot Reminder', style: textTheme.titleMedium),
+                const SizedBox(height: 4),
+                Text(
+                  'Get a local notification to revisit this bill, ticket, or timetable.',
+                  style: textTheme.bodySmall,
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: noteCtrl,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: const InputDecoration(
+                    hintText: 'Optional note (e.g. Pay electricity bill)',
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    _ReminderPresetChip(
+                      label: 'In 2 Hours',
+                      onTap: () => scheduleAt(inTwoHours, sheetCtx),
+                    ),
+                    _ReminderPresetChip(
+                      label: 'Tonight 8:00 PM',
+                      onTap: () => scheduleAt(tonightTarget, sheetCtx),
+                    ),
+                    _ReminderPresetChip(
+                      label: 'Tomorrow 9:00 AM',
+                      onTap: () => scheduleAt(tomorrowNine, sheetCtx),
+                    ),
+                    _ReminderPresetChip(
+                      label: 'Pick Date & Time',
+                      onTap: () async {
+                        final pickedDate = await showDatePicker(
+                          context: sheetCtx,
+                          initialDate: now,
+                          firstDate: now,
+                          lastDate: now.add(const Duration(days: 365)),
+                        );
+                        if (pickedDate == null || !sheetCtx.mounted) return;
+                        final pickedTime = await showTimePicker(
+                          context: sheetCtx,
+                          initialTime: TimeOfDay.fromDateTime(inTwoHours),
+                        );
+                        if (pickedTime == null || !sheetCtx.mounted) return;
+                        final target = DateTime(
+                          pickedDate.year,
+                          pickedDate.month,
+                          pickedDate.day,
+                          pickedTime.hour,
+                          pickedTime.minute,
+                        );
+                        if (target.isAfter(DateTime.now())) {
+                          await scheduleAt(target, sheetCtx);
+                        }
+                      },
+                    ),
+                  ],
+                ),
+                if (existing.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  const Divider(),
+                  const SizedBox(height: 10),
+                  Text('Active Reminders', style: textTheme.labelMedium),
+                  const SizedBox(height: 8),
+                  for (final ScreenshotReminder r in existing)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Row(
+                        children: [
+                          Icon(
+                            LucideIcons.bell,
+                            size: 15,
+                            color: palette.accentSlate,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '${r.note.isEmpty ? 'Reminder' : r.note} • ${DateFormat('MMM d, h:mm a').format(r.scheduledAt)}',
+                              style: textTheme.bodySmall?.copyWith(
+                                color: palette.textPrimary,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          IconButton(
+                            icon: Icon(
+                              LucideIcons.x,
+                              size: 16,
+                              color: palette.textSecondary,
+                            ),
+                            onPressed: () async {
+                              await controller.cancelReminder(r.id);
+                              if (sheetCtx.mounted) {
+                                Navigator.of(sheetCtx).pop();
+                              }
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
+    );
+
+    noteCtrl.dispose();
+  }
+
   Future<void> _trashScreenshot() async {
     if (_isTrashing) return;
     setState(() => _isTrashing = true);
@@ -223,6 +416,16 @@ class _ScreenshotDetailScreenState extends State<ScreenshotDetailScreen> {
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: record.isLocked
+                ? 'Unlock from Private Vault'
+                : 'Lock in Private Vault',
+            icon: Icon(
+              record.isLocked ? LucideIcons.lockOpen : LucideIcons.lock,
+              size: 18,
+            ),
+            onPressed: () => _toggleLock(record),
+          ),
           IconButton(
             tooltip: 'Share screenshot',
             icon: const Icon(LucideIcons.share2, size: 19),
@@ -319,6 +522,13 @@ class _ScreenshotDetailScreenState extends State<ScreenshotDetailScreen> {
                             const SizedBox(width: 8),
                           ],
                           _ActionChipButton(
+                            icon: LucideIcons.bellRing,
+                            label: 'Remind Me',
+                            emphasized: false,
+                            onTap: () => _showReminderSheet(record),
+                          ),
+                          const SizedBox(width: 8),
+                          _ActionChipButton(
                             icon: _showExtractedText
                                 ? LucideIcons.chevronDown
                                 : LucideIcons.fileText,
@@ -398,6 +608,45 @@ class _ScreenshotDetailScreenState extends State<ScreenshotDetailScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ReminderPresetChip extends StatelessWidget {
+  const _ReminderPresetChip({
+    required this.label,
+    required this.onTap,
+  });
+
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final textTheme = Theme.of(context).textTheme;
+
+    return Material(
+      color: palette.card,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: palette.border),
+          ),
+          child: Text(
+            label,
+            style: textTheme.labelMedium?.copyWith(
+              color: palette.textPrimary,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
       ),
     );
   }

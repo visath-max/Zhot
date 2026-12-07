@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:zhot/core/theme/zhot_colors.dart';
 import 'package:zhot/core/utils/responsive.dart';
+import 'package:zhot/features/vault/private_vault_screen.dart';
 import 'package:zhot/services/app_update_service.dart';
 import 'package:zhot/state/zhot_controller.dart';
 import 'package:zhot/widgets/update_dialog_sheet.dart';
@@ -19,6 +20,11 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   static const _updateService = AppUpdateService();
   static const List<int> _otpDayChoices = [3, 7, 14, 30];
+  static const List<({int days, String label})> _cameraScanChoices = [
+    (days: 30, label: '30d'),
+    (days: 90, label: '90d'),
+    (days: 0, label: 'All'),
+  ];
 
   bool _checkingUpdate = false;
   String? _updateStatusNote;
@@ -250,6 +256,123 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             : _confirmRebuildIndex,
                       ),
                     ],
+                  ),
+                ),
+                const SizedBox(height: 20),
+
+                // 2b. Study Packs (Camera Boards & Notes Scanner)
+                const _SettingsGroupTitle(title: 'Study Packs & Board Scanner'),
+                const SizedBox(height: 8),
+                ZhotSoftCard(
+                  borderRadius: 20,
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const _IconSquare(icon: LucideIcons.graduationCap),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Camera Scan Range',
+                                  style: textTheme.titleSmall,
+                                ),
+                                Text(
+                                  'Auto-detect whiteboards, slides & notebooks (skips selfies)',
+                                  style: textTheme.bodySmall,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      Row(
+                        children: _cameraScanChoices.map((choice) {
+                          final active =
+                              controller.cameraScanMaxAgeDays == choice.days;
+                          return Expanded(
+                            child: Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 3),
+                              child: Material(
+                                color: active
+                                    ? palette.obsidian
+                                    : palette.cardSubtle,
+                                borderRadius: BorderRadius.circular(12),
+                                child: InkWell(
+                                  onTap: () => controller
+                                      .setCameraScanMaxAgeDays(choice.days),
+                                  borderRadius: BorderRadius.circular(12),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 10,
+                                    ),
+                                    child: Text(
+                                      choice.label,
+                                      textAlign: TextAlign.center,
+                                      style: textTheme.labelMedium?.copyWith(
+                                        color: active
+                                            ? palette.textOnObsidian
+                                            : palette.textPrimary,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        }).toList(growable: false),
+                      ),
+                      const SizedBox(height: 16),
+                      const Divider(),
+                      const SizedBox(height: 12),
+                      _SettingsActionRow(
+                        icon: LucideIcons.scanText,
+                        title: 'Re-scan Camera Boards',
+                        subtitle:
+                            '${controller.studyPacks.length} packs • ${controller.totalStudyPages} board pages',
+                        onTap: controller.studyScanProgress.isRunning
+                            ? null
+                            : () {
+                                controller.runCameraStudyScan(
+                                  clearSkipCache: true,
+                                );
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('Camera board scan started'),
+                                  ),
+                                );
+                              },
+                      ),
+                    ],
+                  ),
+                ),
+                // 2c. Privacy & Biometric Vault
+                const SizedBox(height: 20),
+                const _SettingsGroupTitle(title: 'Privacy & Vault'),
+                const SizedBox(height: 8),
+                ZhotSoftCard(
+                  borderRadius: 20,
+                  padding: const EdgeInsets.all(16),
+                  child: _SettingsActionRow(
+                    icon: LucideIcons.lock,
+                    title: 'Biometric Private Vault',
+                    subtitle: controller.lockedCount == 0
+                        ? 'Lock sensitive bank slips, IDs & passwords'
+                        : '${controller.lockedCount} locked ${controller.lockedCount == 1 ? 'item' : 'items'} protected',
+                    onTap: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const PrivateVaultScreen(),
+                        ),
+                      );
+                    },
                   ),
                 ),
                 const SizedBox(height: 20),

@@ -4,16 +4,18 @@ import 'package:sqlite3/sqlite3.dart';
 import 'package:zhot/data/models/extracted_entity.dart';
 import 'package:zhot/data/models/screenshot_category.dart';
 import 'package:zhot/data/models/screenshot_record.dart';
+import 'package:zhot/data/models/screenshot_reminder.dart';
+import 'package:zhot/data/models/study_pack.dart';
 
 /// 100% local SQLite + FTS5 database engine for Zhot.
-/// Uses `package:sqlite3` directly so FTS5 with BM25 ranking is guaranteed
-/// across 100% of Android devices regardless of OEM SQLite versions.
+/// Schema v2 supports both the Screenshots Vault and Study Packs (whiteboards,
+/// projector slides, notebook pages) with zero-data-loss migration from v1.
 class ZhotDatabase {
   ZhotDatabase._(this._db);
 
   final Database _db;
 
-  static const int _schemaVersion = 1;
+  static const int _schemaVersion = 3;
 
   /// Opens the persistent on-device database file.
   static Future<ZhotDatabase> openPersistent() async {
@@ -39,7 +41,8 @@ class ZhotDatabase {
     _db.execute('PRAGMA temp_store = MEMORY;');
 
     final version = _db.select('PRAGMA user_version;').first.values.first as int;
-    if (version < _schemaVersion) {
+
+    if (version < 1) {
       _db.execute('''
         CREATE TABLE IF NOT EXISTS screenshots (
           asset_id TEXT PRIMARY KEY NOT NULL,
@@ -55,7 +58,9 @@ class ZhotDatabase {
           sha256_hash TEXT NOT NULL DEFAULT '',
           is_otp INTEGER NOT NULL DEFAULT 0,
           entities_json TEXT NOT NULL DEFAULT '[]',
-          indexed_at INTEGER NOT NULL
+          indexed_at INTEGER NOT NULL,
+          source TEXT NOT NULL DEFAULT 'screenshots',
+          pack_id TEXT
         );
       ''');
 
@@ -89,12 +94,90 @@ class ZhotDatabase {
           tokenize = 'unicode61 remove_diacritics 2'
         );
       ''');
+    }
+
+    if (version < 2) {
+      // Safe non-destructive migration for existing v1.0 / v1.1 users
+      _ensureColumnExists(
+        'screenshots',
+        'source',
+        "TEXT NOT NULL DEFAULT 'screenshots'",
+      );
+      _ensureColumnExists('screenshots', 'pack_id', 'TEXT');
+
+      _db.execute('''
+        CREATE INDEX IF NOT EXISTS idx_screenshots_source
+        ON screenshots(source, created_at DESC);
+      ''');
+
+      _db.execute('''
+        CREATE INDEX IF NOT EXISTS idx_screenshots_pack_id
+        ON screenshots(pack_id, created_at ASC);
+      ''');
+
+      _db.execute('''
+        CREATE TABLE IF NOT EXISTS study_packs (
+          pack_id TEXT PRIMARY KEY NOT NULL,
+          title TEXT NOT NULL,
+          subject TEXT NOT NULL DEFAULT 'General',
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          custom_notes TEXT NOT NULL DEFAULT '',
+          is_user_edited INTEGER NOT NULL DEFAULT 0
+        );
+      ''');
+
+      _db.execute('''
+        CREATE INDEX IF NOT EXISTS idx_study_packs_updated
+        ON study_packs(updated_at DESC);
+      ''');
+
+      _db.execute('''
+        CREATE TABLE IF NOT EXISTS scanned_camera_assets (
+          asset_id TEXT PRIMARY KEY NOT NULL,
+          modified_at INTEGER NOT NULL,
+          is_study_note INTEGER NOT NULL DEFAULT 0
+        );
+      ''');
+    }
+
+    if (version < 3) {
+      _ensureColumnExists(
+        'screenshots',
+        'is_locked',
+        'INTEGER NOT NULL DEFAULT 0',
+      );
+      _db.execute('''
+        CREATE INDEX IF NOT EXISTS idx_screenshots_locked
+        ON screenshots(is_locked, created_at DESC);
+      ''');
+      _db.execute('''
+        CREATE TABLE IF NOT EXISTS reminders (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          asset_id TEXT NOT NULL,
+          scheduled_at INTEGER NOT NULL,
+          note TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL
+        );
+      ''');
+      _db.execute('''
+        CREATE INDEX IF NOT EXISTS idx_reminders_asset
+        ON reminders(asset_id, scheduled_at ASC);
+      ''');
 
       _db.execute('PRAGMA user_version = $_schemaVersion;');
     }
   }
 
-  /// Upserts a batch of indexed screenshots inside a single transaction.
+  void _ensureColumnExists(String table, String column, String definition) {
+    final cols = _db.select('PRAGMA table_info($table);');
+    final exists = cols.any((row) => row['name'] == column);
+    if (!exists) {
+      _db.execute('ALTER TABLE $table ADD COLUMN $column $definition;');
+    }
+  }
+
+  /// Upserts a batch of indexed screenshots or study board photos in one transaction.
   void upsertBatch(List<ScreenshotRecord> records) {
     if (records.isEmpty) return;
 
@@ -104,8 +187,8 @@ class ZhotDatabase {
         INSERT INTO screenshots (
           asset_id, file_name, created_at, modified_at, file_size,
           width, height, ocr_text, visual_labels, category,
-          sha256_hash, is_otp, entities_json, indexed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          sha256_hash, is_otp, entities_json, indexed_at, source, pack_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(asset_id) DO UPDATE SET
           file_name = excluded.file_name,
           created_at = excluded.created_at,
@@ -119,7 +202,9 @@ class ZhotDatabase {
           sha256_hash = excluded.sha256_hash,
           is_otp = excluded.is_otp,
           entities_json = excluded.entities_json,
-          indexed_at = excluded.indexed_at;
+          indexed_at = excluded.indexed_at,
+          source = excluded.source,
+          pack_id = COALESCE(excluded.pack_id, screenshots.pack_id);
       ''');
 
       final deleteFtsStmt = _db.prepare(
@@ -150,6 +235,8 @@ class ZhotDatabase {
             r.isOtp ? 1 : 0,
             ExtractedEntity.encodeList(r.entities),
             r.indexedAtMs,
+            r.source,
+            r.packId,
           ]);
 
           deleteFtsStmt.execute([r.assetId]);
@@ -174,7 +261,7 @@ class ZhotDatabase {
     }
   }
 
-  /// Removes deleted or trashed screenshots from both primary & FTS5 tables.
+  /// Removes deleted or trashed records from primary, FTS5, and camera skip tables.
   void deleteByIds(Iterable<String> assetIds) {
     final ids = assetIds.toList(growable: false);
     if (ids.isEmpty) return;
@@ -184,14 +271,19 @@ class ZhotDatabase {
       final delMain = _db.prepare('DELETE FROM screenshots WHERE asset_id = ?;');
       final delFts =
           _db.prepare('DELETE FROM screenshots_fts WHERE asset_id = ?;');
+      final delCam = _db.prepare(
+        'DELETE FROM scanned_camera_assets WHERE asset_id = ?;',
+      );
       try {
         for (final id in ids) {
           delMain.execute([id]);
           delFts.execute([id]);
+          delCam.execute([id]);
         }
       } finally {
         delMain.close();
         delFts.close();
+        delCam.close();
       }
       _db.execute('COMMIT;');
     } catch (e) {
@@ -200,9 +292,19 @@ class ZhotDatabase {
     }
   }
 
-  /// Returns a map of `asset_id -> modified_at` for fast delta scanning.
-  Map<String, int> getIndexedAssetTimestamps() {
-    final result = _db.select('SELECT asset_id, modified_at FROM screenshots;');
+  /// Returns `asset_id -> modified_at` for delta scanning a specific source.
+  Map<String, int> getIndexedAssetTimestamps({
+    String? source = MediaSource.screenshots,
+  }) {
+    final ResultSet result;
+    if (source == null) {
+      result = _db.select('SELECT asset_id, modified_at FROM screenshots;');
+    } else {
+      result = _db.select(
+        'SELECT asset_id, modified_at FROM screenshots WHERE source = ?;',
+        [source],
+      );
+    }
     final map = <String, int>{};
     for (final row in result) {
       map[row['asset_id'] as String] = (row['modified_at'] as num).toInt();
@@ -210,9 +312,59 @@ class ZhotDatabase {
     return map;
   }
 
-  /// Fetches screenshots ordered newest first, optionally filtered by category.
+  /// Returns `asset_id -> modified_at` for all previously inspected camera photos
+  /// (including skipped selfies/food so they are never re-processed).
+  Map<String, int> getScannedCameraTimestamps() {
+    final result = _db.select(
+      'SELECT asset_id, modified_at FROM scanned_camera_assets;',
+    );
+    final map = <String, int>{};
+    for (final row in result) {
+      map[row['asset_id'] as String] = (row['modified_at'] as num).toInt();
+    }
+    return map;
+  }
+
+  /// Marks camera photos as inspected so non-study shots are skipped on future scans.
+  void markCameraAssetsScanned(
+    List<({String assetId, int modifiedAtMs, bool isStudyNote})> items,
+  ) {
+    if (items.isEmpty) return;
+    _db.execute('BEGIN TRANSACTION;');
+    try {
+      final stmt = _db.prepare('''
+        INSERT INTO scanned_camera_assets (asset_id, modified_at, is_study_note)
+        VALUES (?, ?, ?)
+        ON CONFLICT(asset_id) DO UPDATE SET
+          modified_at = excluded.modified_at,
+          is_study_note = excluded.is_study_note;
+      ''');
+      try {
+        for (final item in items) {
+          stmt.execute([
+            item.assetId,
+            item.modifiedAtMs,
+            item.isStudyNote ? 1 : 0,
+          ]);
+        }
+      } finally {
+        stmt.close();
+      }
+      _db.execute('COMMIT;');
+    } catch (e) {
+      _db.execute('ROLLBACK;');
+      rethrow;
+    }
+  }
+
+  void clearCameraScanCache() {
+    _db.execute('DELETE FROM scanned_camera_assets;');
+  }
+
+  /// Fetches vault screenshots ordered newest first, excluding locked Private Vault items.
   List<ScreenshotRecord> listScreenshots({
     ScreenshotCategory category = ScreenshotCategory.all,
+    String source = MediaSource.screenshots,
     int limit = 20000,
     int offset = 0,
   }) {
@@ -221,27 +373,27 @@ class ZhotDatabase {
       rows = _db.select(
         '''
         SELECT * FROM screenshots
+        WHERE source = ? AND is_locked = 0
         ORDER BY created_at DESC
         LIMIT ? OFFSET ?;
         ''',
-        [limit, offset],
+        [source, limit, offset],
       );
     } else {
       rows = _db.select(
         '''
         SELECT * FROM screenshots
-        WHERE category = ?
+        WHERE source = ? AND category = ? AND is_locked = 0
         ORDER BY created_at DESC
         LIMIT ? OFFSET ?;
         ''',
-        [category.id, limit, offset],
+        [source, category.id, limit, offset],
       );
     }
     return rows.map(_rowToRecord).toList(growable: false);
   }
 
-  /// Instant millisecond FTS5 search with prefix matching + BM25 ranking
-  /// and substring fallback for partial tokens (e.g. digits inside account numbers).
+  /// Instant millisecond FTS5 search across BOTH Screenshots and Study Board Notes.
   List<ScreenshotRecord> search(
     String rawQuery, {
     ScreenshotCategory category = ScreenshotCategory.all,
@@ -272,7 +424,7 @@ class ZhotDatabase {
             SELECT s.*
             FROM screenshots_fts f
             INNER JOIN screenshots s ON s.asset_id = f.asset_id
-            WHERE screenshots_fts MATCH ?
+            WHERE screenshots_fts MATCH ? AND s.is_locked = 0
             ORDER BY bm25(screenshots_fts), s.created_at DESC
             LIMIT ?;
             ''',
@@ -284,7 +436,7 @@ class ZhotDatabase {
             SELECT s.*
             FROM screenshots_fts f
             INNER JOIN screenshots s ON s.asset_id = f.asset_id
-            WHERE screenshots_fts MATCH ? AND s.category = ?
+            WHERE screenshots_fts MATCH ? AND s.category = ? AND s.is_locked = 0
             ORDER BY bm25(screenshots_fts), s.created_at DESC
             LIMIT ?;
             ''',
@@ -303,7 +455,7 @@ class ZhotDatabase {
       }
     }
 
-    // Stage 2: Substring fallback (handles mid-word digits, URLs, or typos)
+    // Stage 2: Substring fallback
     if (matched.length < limit) {
       final likePattern = '%${trimmed.toLowerCase()}%';
       final ResultSet fallbackRows;
@@ -311,9 +463,12 @@ class ZhotDatabase {
         fallbackRows = _db.select(
           '''
           SELECT * FROM screenshots
-          WHERE LOWER(ocr_text) LIKE ?
-             OR LOWER(visual_labels) LIKE ?
-             OR LOWER(file_name) LIKE ?
+          WHERE is_locked = 0
+            AND (
+              LOWER(ocr_text) LIKE ?
+              OR LOWER(visual_labels) LIKE ?
+              OR LOWER(file_name) LIKE ?
+            )
           ORDER BY created_at DESC
           LIMIT ?;
           ''',
@@ -323,7 +478,8 @@ class ZhotDatabase {
         fallbackRows = _db.select(
           '''
           SELECT * FROM screenshots
-          WHERE category = ?
+          WHERE is_locked = 0
+            AND category = ?
             AND (
               LOWER(ocr_text) LIKE ?
               OR LOWER(visual_labels) LIKE ?
@@ -348,14 +504,22 @@ class ZhotDatabase {
     return matched;
   }
 
-  /// Counts per smart category + total count for the Home dashboard.
-  Map<ScreenshotCategory, int> getCategoryCounts() {
+  /// Counts per smart category for Vault screenshots.
+  Map<ScreenshotCategory, int> getCategoryCounts({
+    String source = MediaSource.screenshots,
+  }) {
     final counts = <ScreenshotCategory, int>{
       for (final cat in ScreenshotCategory.values) cat: 0,
     };
 
     final rows = _db.select(
-      'SELECT category, COUNT(*) AS cnt FROM screenshots GROUP BY category;',
+      '''
+      SELECT category, COUNT(*) AS cnt
+      FROM screenshots
+      WHERE source = ? AND is_locked = 0
+      GROUP BY category;
+      ''',
+      [source],
     );
 
     int total = 0;
@@ -369,17 +533,17 @@ class ZhotDatabase {
     return counts;
   }
 
-  int getTotalStorageBytes() {
-    final row =
-        _db.select('SELECT COALESCE(SUM(file_size), 0) AS total FROM screenshots;')
-            .first;
+  int getTotalStorageBytes({String source = MediaSource.screenshots}) {
+    final row = _db.select(
+      'SELECT COALESCE(SUM(file_size), 0) AS total FROM screenshots WHERE source = ?;',
+      [source],
+    ).first;
     return (row['total'] as num).toInt();
   }
 
-  /// Detects reclaimable junk:
-  /// 1. Expired OTP screenshots older than [otpMaxAgeDays] (default 7 days).
-  /// 2. Exact byte-for-byte duplicate screenshots (via SHA-256), always keeping
-  ///    the oldest original copy safe and marking only extra copies as junk.
+  /// Detects reclaimable junk in the Screenshots Vault (never touches Study Packs):
+  /// 1. Expired OTP screenshots older than [otpMaxAgeDays].
+  /// 2. Exact byte-for-byte duplicate screenshots (keeping oldest original safe).
   JunkSummary getJunkSummary({
     int otpMaxAgeDays = 7,
     DateTime? now,
@@ -389,15 +553,16 @@ class ZhotDatabase {
         .subtract(Duration(days: otpMaxAgeDays))
         .millisecondsSinceEpoch;
 
-    // 1. Expired OTPs
     final otpRows = _db.select(
       '''
       SELECT * FROM screenshots
-      WHERE (is_otp = 1 OR category = 'otps')
+      WHERE source = ?
+        AND is_locked = 0
+        AND (is_otp = 1 OR category = 'otps')
         AND created_at <= ?
       ORDER BY created_at ASC;
       ''',
-      [cutoffMs],
+      [MediaSource.screenshots, cutoffMs],
     );
     final expiredOtps = otpRows
         .map(
@@ -408,14 +573,16 @@ class ZhotDatabase {
         )
         .toList(growable: false);
 
-    // 2. Exact duplicates (keep oldest copy per sha256_hash, mark newer extras)
-    final dupHashRows = _db.select('''
+    final dupHashRows = _db.select(
+      '''
       SELECT sha256_hash
       FROM screenshots
-      WHERE sha256_hash != ''
+      WHERE source = ? AND is_locked = 0 AND sha256_hash != ''
       GROUP BY sha256_hash
       HAVING COUNT(*) > 1;
-    ''');
+      ''',
+      [MediaSource.screenshots],
+    );
 
     final duplicates = <JunkCandidate>[];
     for (final hashRow in dupHashRows) {
@@ -423,12 +590,11 @@ class ZhotDatabase {
       final copies = _db.select(
         '''
         SELECT * FROM screenshots
-        WHERE sha256_hash = ?
+        WHERE source = ? AND is_locked = 0 AND sha256_hash = ?
         ORDER BY created_at ASC, asset_id ASC;
         ''',
-        [hash],
+        [MediaSource.screenshots, hash],
       );
-      // Skip index 0 (preserve original copy)
       for (int i = 1; i < copies.length; i++) {
         duplicates.add(
           JunkCandidate(
@@ -443,6 +609,281 @@ class ZhotDatabase {
       expiredOtps: expiredOtps,
       duplicates: duplicates,
     );
+  }
+
+  // ===========================================================================
+  // Study Packs (Whiteboards, Lecture Slides & Notebook Pages)
+  // ===========================================================================
+
+  void upsertStudyPack(StudyPack pack) {
+    _db.execute(
+      '''
+      INSERT INTO study_packs (
+        pack_id, title, subject, created_at, updated_at, custom_notes, is_user_edited
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(pack_id) DO UPDATE SET
+        title = CASE WHEN study_packs.is_user_edited = 1 AND excluded.is_user_edited = 0
+                     THEN study_packs.title ELSE excluded.title END,
+        subject = CASE WHEN study_packs.is_user_edited = 1 AND excluded.is_user_edited = 0
+                       THEN study_packs.subject ELSE excluded.subject END,
+        updated_at = excluded.updated_at,
+        custom_notes = CASE WHEN excluded.is_user_edited = 1
+                            THEN excluded.custom_notes ELSE study_packs.custom_notes END,
+        is_user_edited = MAX(study_packs.is_user_edited, excluded.is_user_edited);
+      ''',
+      [
+        pack.packId,
+        pack.title,
+        pack.subject,
+        pack.createdAtMs,
+        pack.updatedAtMs,
+        pack.customNotes,
+        pack.isUserEdited ? 1 : 0,
+      ],
+    );
+  }
+
+  /// Finds an existing Study Pack whose timestamp is within [windowMinutes]
+  /// (default 60 min) of [timestampMs], enabling automatic Lecture Session clustering.
+  StudyPack? findNearbyStudyPack(
+    int timestampMs, {
+    int windowMinutes = 60,
+  }) {
+    final windowMs = windowMinutes * 60 * 1000;
+    final rows = _db.select(
+      '''
+      SELECT * FROM study_packs
+      WHERE ABS(created_at - ?) <= ? OR ABS(updated_at - ?) <= ?
+      ORDER BY ABS(created_at - ?) ASC
+      LIMIT 1;
+      ''',
+      [timestampMs, windowMs, timestampMs, windowMs, timestampMs],
+    );
+    if (rows.isEmpty) return null;
+    return _rowToStudyPack(rows.first);
+  }
+
+  List<StudyPack> listStudyPacks({String? subject}) {
+    final ResultSet rows;
+    if (subject == null || subject == 'All') {
+      rows = _db.select('''
+        SELECT * FROM study_packs
+        ORDER BY updated_at DESC;
+      ''');
+    } else {
+      rows = _db.select(
+        '''
+        SELECT * FROM study_packs
+        WHERE subject = ?
+        ORDER BY updated_at DESC;
+        ''',
+        [subject],
+      );
+    }
+
+    final packs = <StudyPack>[];
+    for (final row in rows) {
+      final packId = row['pack_id'] as String;
+      final pageRows = _db.select(
+        '''
+        SELECT asset_id FROM screenshots
+        WHERE pack_id = ?
+        ORDER BY created_at ASC;
+        ''',
+        [packId],
+      );
+      if (pageRows.isEmpty) continue;
+      final assetIds =
+          pageRows.map((r) => r['asset_id'] as String).toList(growable: false);
+      packs.add(
+        _rowToStudyPack(
+          row,
+          pageCount: assetIds.length,
+          coverAssetIds: assetIds.take(3).toList(growable: false),
+        ),
+      );
+    }
+    return packs;
+  }
+
+  List<String> listStudySubjects() {
+    final rows = _db.select('''
+      SELECT DISTINCT sp.subject
+      FROM study_packs sp
+      INNER JOIN screenshots s ON s.pack_id = sp.pack_id
+      ORDER BY sp.subject ASC;
+    ''');
+    return rows.map((r) => r['subject'] as String).toList(growable: false);
+  }
+
+  StudyPack? getStudyPackById(String packId) {
+    final rows = _db.select(
+      'SELECT * FROM study_packs WHERE pack_id = ? LIMIT 1;',
+      [packId],
+    );
+    if (rows.isEmpty) return null;
+    final pages = getPackRecords(packId);
+    return _rowToStudyPack(
+      rows.first,
+      pageCount: pages.length,
+      coverAssetIds: pages.take(3).map((e) => e.assetId).toList(growable: false),
+    );
+  }
+
+  List<ScreenshotRecord> getPackRecords(String packId) {
+    final rows = _db.select(
+      '''
+      SELECT * FROM screenshots
+      WHERE pack_id = ?
+      ORDER BY created_at ASC;
+      ''',
+      [packId],
+    );
+    return rows.map(_rowToRecord).toList(growable: false);
+  }
+
+  void updateStudyPackMeta({
+    required String packId,
+    required String title,
+    required String subject,
+  }) {
+    _db.execute(
+      '''
+      UPDATE study_packs
+      SET title = ?, subject = ?, is_user_edited = 1
+      WHERE pack_id = ?;
+      ''',
+      [title.trim(), subject.trim().isEmpty ? 'General' : subject.trim(), packId],
+    );
+  }
+
+  void updateStudyPackNotes({
+    required String packId,
+    required String customNotes,
+  }) {
+    _db.execute(
+      '''
+      UPDATE study_packs
+      SET custom_notes = ?, is_user_edited = 1
+      WHERE pack_id = ?;
+      ''',
+      [customNotes, packId],
+    );
+  }
+
+  void assignRecordToPack(String assetId, String? packId) {
+    _db.execute(
+      'UPDATE screenshots SET pack_id = ? WHERE asset_id = ?;',
+      [packId, assetId],
+    );
+  }
+
+  /// Removes a pack grouping (never deletes the user's actual photos).
+  void deleteStudyPack(String packId) {
+    _db.execute('BEGIN TRANSACTION;');
+    try {
+      _db.execute(
+        'UPDATE screenshots SET pack_id = NULL WHERE pack_id = ?;',
+        [packId],
+      );
+      _db.execute('DELETE FROM study_packs WHERE pack_id = ?;', [packId]);
+      _db.execute('COMMIT;');
+    } catch (e) {
+      _db.execute('ROLLBACK;');
+      rethrow;
+    }
+  }
+
+  int getTotalStudyPagesCount() {
+    final row = _db.select(
+      'SELECT COUNT(*) AS cnt FROM screenshots WHERE pack_id IS NOT NULL;',
+    ).first;
+    return (row['cnt'] as num).toInt();
+  }
+
+  // ===========================================================================
+  // Biometric Private Vault & Screenshot Reminders
+  // ===========================================================================
+
+  void setRecordLocked(String assetId, bool locked) {
+    _db.execute(
+      'UPDATE screenshots SET is_locked = ? WHERE asset_id = ?;',
+      [locked ? 1 : 0, assetId],
+    );
+  }
+
+  List<ScreenshotRecord> listLockedScreenshots() {
+    final rows = _db.select('''
+      SELECT * FROM screenshots
+      WHERE is_locked = 1
+      ORDER BY created_at DESC;
+    ''');
+    return rows.map(_rowToRecord).toList(growable: false);
+  }
+
+  int getLockedCount() {
+    final row = _db.select(
+      'SELECT COUNT(*) AS cnt FROM screenshots WHERE is_locked = 1;',
+    ).first;
+    return (row['cnt'] as num).toInt();
+  }
+
+  int insertReminder({
+    required String assetId,
+    required int scheduledAtMs,
+    required String note,
+  }) {
+    _db.execute(
+      '''
+      INSERT INTO reminders (asset_id, scheduled_at, note, created_at)
+      VALUES (?, ?, ?, ?);
+      ''',
+      [
+        assetId,
+        scheduledAtMs,
+        note.trim(),
+        DateTime.now().millisecondsSinceEpoch,
+      ],
+    );
+    return _db.lastInsertRowId;
+  }
+
+  List<ScreenshotReminder> getRemindersForAsset(String assetId) {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final rows = _db.select(
+      '''
+      SELECT * FROM reminders
+      WHERE asset_id = ? AND scheduled_at > ?
+      ORDER BY scheduled_at ASC;
+      ''',
+      [assetId, nowMs],
+    );
+    return rows.map(_rowToReminder).toList(growable: false);
+  }
+
+  List<ScreenshotReminder> listUpcomingReminders() {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final rows = _db.select(
+      '''
+      SELECT * FROM reminders
+      WHERE scheduled_at > ?
+      ORDER BY scheduled_at ASC;
+      ''',
+      [nowMs],
+    );
+    return rows.map(_rowToReminder).toList(growable: false);
+  }
+
+  void deleteReminder(int id) {
+    _db.execute('DELETE FROM reminders WHERE id = ?;', [id]);
+  }
+
+  ScreenshotReminder _rowToReminder(Row row) {
+    final map = <String, Object?>{};
+    for (final col in row.keys) {
+      map[col] = row[col];
+    }
+    return ScreenshotReminder.fromRow(map);
   }
 
   ScreenshotRecord? getById(String assetId) {
@@ -460,6 +901,22 @@ class ZhotDatabase {
       map[col] = row[col];
     }
     return ScreenshotRecord.fromRow(map);
+  }
+
+  StudyPack _rowToStudyPack(
+    Row row, {
+    int pageCount = 0,
+    List<String> coverAssetIds = const [],
+  }) {
+    final map = <String, Object?>{};
+    for (final col in row.keys) {
+      map[col] = row[col];
+    }
+    return StudyPack.fromRow(
+      map,
+      pageCount: pageCount,
+      coverAssetIds: coverAssetIds,
+    );
   }
 
   void close() {

@@ -28,9 +28,12 @@
 - **Smart Auto-Buckets** — Deterministic regex classifier automatically organizes screenshots into *Payments*, *OTPs & Codes*, *Links & Shop*, *Contacts & Wi-Fi*, *Study & Notes*, and *Visuals*.
 - **Instant Action Chips** — One-tap actions extracted directly from screenshots: *Copy OTP*, *Open Link*, *Call / Copy Phone*, *Copy Email*, *Copy Reference*, *Copy Wi-Fi Password*, and *Copy All Text*.
 - **Safe Junk Auto-Cleaner** — Identifies expired OTP screenshots (configurable 3 / 7 / 14 / 30 days) and exact SHA-256 duplicate copies (keeping originals safe), using Android's native Scoped Storage single-popup Batch Trash.
-- **Battery-Safe Smart Delta Scanner** — Processes only newly captured screenshots in small batches (20 per batch) with periodic `workmanager` background sync.
-- **Soft UI Evolution Design** — Matte Light & Dark themes, separated pinned top bar + search bar, parallax Smart Buckets sheet, monochrome Lucide icons, and responsive grid breakpoints.
-- **Zero-Server In-App Updates** — Checks static release metadata at `https://thephylax.com/zhot/version.json` with in-app APK download progress and native Android installer launch.
+- **Study Packs & Offline Short Notes** — Smart selfie-filtering Camera Board Scanner detects whiteboards, projector slides, and notebook pages, auto-clusters 60-minute lecture sessions into Subject Packs, generates offline Revision Short Notes (Definitions, Bullets, Key Terms), and exports clean A4 Study PDFs in one tap.
+- **Screenshot Reminders** — Schedule local offline notifications on any bill, flight ticket, or exam timetable (*In 2 Hours*, *Tonight 8 PM*, *Tomorrow 9 AM*, or custom date/time); tapping opens that exact screenshot.
+- **Biometric Private Vault** — Protect sensitive bank slips, ID cards, and Wi-Fi passwords behind Fingerprint, Face Unlock, or Device PIN (`local_auth`), hiding them from the main Vault and search.
+- **Monthly Payment Slips Summary** — Automatically extracts `LKR`, `Rs.`, `INR`, `USD`, and `EUR` totals from Payments screenshots and displays a monthly receipt summary offline.
+- **Background Indexing & Update Notifications** — Battery-safe WorkManager continues scans when the app is minimized and notifies users offline/in background whenever a new release is published at `https://thephylax.com/zhot/version.json`.
+- **Soft UI Evolution Design** — Matte Light & Dark themes, separated pinned top bar + search bar, parallax Vault & Study Packs sheets, single seamless `from ThePhylax` launch screen, monochrome Lucide icons, and responsive grid breakpoints.
 
 ## Architecture
 

@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:zhot/data/models/extracted_entity.dart';
 import 'package:zhot/data/models/screenshot_category.dart';
+import 'package:zhot/data/models/study_pack.dart';
 
 @immutable
 class ScreenshotRecord {
@@ -19,6 +20,9 @@ class ScreenshotRecord {
     required this.isOtp,
     required this.entities,
     required this.indexedAtMs,
+    this.source = MediaSource.screenshots,
+    this.packId,
+    this.isLocked = false,
   });
 
   final String assetId;
@@ -35,6 +39,11 @@ class ScreenshotRecord {
   final bool isOtp;
   final List<ExtractedEntity> entities;
   final int indexedAtMs;
+  final String source;
+  final String? packId;
+  final bool isLocked;
+
+  bool get isCameraStudy => source == MediaSource.cameraStudy;
 
   DateTime get createdAt => DateTime.fromMillisecondsSinceEpoch(createdAtMs);
   DateTime get modifiedAt => DateTime.fromMillisecondsSinceEpoch(modifiedAtMs);
@@ -81,6 +90,9 @@ class ScreenshotRecord {
         row['entities_json'] as String? ?? '',
       ),
       indexedAtMs: (row['indexed_at'] as num?)?.toInt() ?? 0,
+      source: row['source'] as String? ?? MediaSource.screenshots,
+      packId: row['pack_id'] as String?,
+      isLocked: ((row['is_locked'] as num?)?.toInt() ?? 0) == 1,
     );
   }
 }

@@ -98,6 +98,68 @@ class GalleryService {
     return collected;
   }
 
+  /// Fetches recent Camera / DCIM photos for the optional Study Board & Notes
+  /// scanner (excluding Screenshots). [maxAgeDays] == 0 fetches all history.
+  Future<List<AssetEntity>> fetchCameraAssets({int maxAgeDays = 90}) async {
+    final albums = await PhotoManager.getAssetPathList(
+      type: RequestType.image,
+      filterOption: FilterOptionGroup(
+        orders: [
+          const OrderOption(
+            type: OrderOptionType.createDate,
+            asc: false,
+          ),
+        ],
+      ),
+    );
+    if (albums.isEmpty) return const [];
+
+    final cameraAlbums = albums.where((album) {
+      if (album.isAll) return false;
+      final lower = album.name.trim().toLowerCase();
+      if (lower.contains('screenshot')) return false;
+      return lower == 'camera' ||
+          lower == 'dcim' ||
+          lower.contains('camera') ||
+          lower.contains('notes') ||
+          lower.contains('documents');
+    }).toList(growable: false);
+
+    if (cameraAlbums.isEmpty) return const [];
+
+    final cutoff = maxAgeDays > 0
+        ? DateTime.now().subtract(Duration(days: maxAgeDays))
+        : null;
+
+    final seenIds = <String>{};
+    final collected = <AssetEntity>[];
+
+    for (final album in cameraAlbums) {
+      final total = await album.assetCountAsync;
+      if (total == 0) continue;
+
+      const pageSize = 200;
+      for (int page = 0; page * pageSize < total; page++) {
+        final items = await album.getAssetListPaged(page: page, size: pageSize);
+        bool reachedCutoff = false;
+        for (final asset in items) {
+          if (cutoff != null && asset.createDateTime.isBefore(cutoff)) {
+            reachedCutoff = true;
+            break;
+          }
+          if (seenIds.add(asset.id)) {
+            collected.add(asset);
+          }
+        }
+        if (reachedCutoff) break;
+      }
+    }
+
+    // Chronological order so 60-minute lecture session clustering is natural
+    collected.sort((a, b) => a.createDateTime.compareTo(b.createDateTime));
+    return collected;
+  }
+
   /// Looks up a single [AssetEntity] by its MediaStore ID.
   Future<AssetEntity?> getAssetById(String assetId) async {
     return AssetEntity.fromId(assetId);

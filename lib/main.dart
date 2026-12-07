@@ -4,9 +4,13 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import 'package:zhot/core/theme/zhot_colors.dart';
 import 'package:zhot/core/theme/zhot_theme.dart';
+import 'package:zhot/features/detail/screenshot_detail_screen.dart';
 import 'package:zhot/features/home/home_screen.dart';
 import 'package:zhot/features/onboarding/permission_screen.dart';
+import 'package:zhot/services/app_update_service.dart';
+import 'package:zhot/services/notification_service.dart';
 import 'package:zhot/state/zhot_controller.dart';
+import 'package:zhot/widgets/update_dialog_sheet.dart';
 import 'package:zhot/widgets/zhot_shared_widgets.dart';
 
 void main() {
@@ -23,19 +27,75 @@ class ZhotApp extends StatefulWidget {
 }
 
 class _ZhotAppState extends State<ZhotApp> with WidgetsBindingObserver {
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   late final ZhotController _controller;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _controller = ZhotController()..initialize();
+    _controller = ZhotController();
+    _bootApp();
+  }
+
+  Future<void> _bootApp() async {
+    await NotificationService.instance.initialize(
+      onNotificationTap: _handleNotificationPayload,
+    );
+    await _controller.initialize();
+
+    final launchPayload =
+        NotificationService.instance.consumePendingLaunchPayload();
+    if (launchPayload != null && mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _handleNotificationPayload(launchPayload);
+      });
+    }
+  }
+
+  Future<void> _handleNotificationPayload(String payload) async {
+    final nav = _navigatorKey.currentState;
+    final ctx = _navigatorKey.currentContext;
+    if (nav == null || ctx == null) return;
+
+    if (payload.startsWith('reminder:')) {
+      final assetId = payload.substring('reminder:'.length).trim();
+      if (assetId.isNotEmpty) {
+        nav.push(
+          MaterialPageRoute<void>(
+            builder: (_) => ScreenshotDetailScreen(assetId: assetId),
+          ),
+        );
+      }
+      return;
+    }
+
+    if (payload == 'update') {
+      const updateService = AppUpdateService();
+      final result = await updateService.checkForUpdate(
+        currentBuildNumber: _controller.appBuildNumber,
+        currentVersion: _controller.appVersion,
+      );
+      final liveCtx = _navigatorKey.currentContext;
+      if (liveCtx != null &&
+          liveCtx.mounted &&
+          result.status == UpdateCheckStatus.updateAvailable &&
+          result.release != null) {
+        await showUpdateDialogSheet(
+          context: liveCtx,
+          release: result.release!,
+          updateService: updateService,
+        );
+      }
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _controller.recheckPermissionAfterResume();
+    } else if (state == AppLifecycleState.paused) {
+      _controller.onAppPaused();
     }
   }
 
@@ -53,16 +113,22 @@ class _ZhotAppState extends State<ZhotApp> with WidgetsBindingObserver {
       child: Consumer<ZhotController>(
         builder: (context, controller, _) {
           return MaterialApp(
+            navigatorKey: _navigatorKey,
             title: 'Zhot',
             debugShowCheckedModeBanner: false,
             theme: ZhotTheme.light(),
             darkTheme: ZhotTheme.dark(),
             themeMode: controller.themeMode,
-            home: controller.isBooting
-                ? const _BootSplashView()
-                : controller.hasPermission
-                    ? const HomeScreen()
-                    : const PermissionScreen(),
+            home: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 360),
+              switchInCurve: Curves.easeOut,
+              switchOutCurve: Curves.easeIn,
+              child: controller.isBooting
+                  ? const _BootSplashView(key: ValueKey('splash'))
+                  : controller.hasPermission
+                      ? const HomeScreen(key: ValueKey('home'))
+                      : const PermissionScreen(key: ValueKey('permission')),
+            ),
           );
         },
       ),
@@ -70,8 +136,10 @@ class _ZhotAppState extends State<ZhotApp> with WidgetsBindingObserver {
   }
 }
 
+/// Single seamless WhatsApp-style launch screen (solid #0D0E10 native handoff
+/// -> centered Zhot mark + bottom 'from ThePhylax' signature, zero double jump).
 class _BootSplashView extends StatelessWidget {
-  const _BootSplashView();
+  const _BootSplashView({super.key});
 
   @override
   Widget build(BuildContext context) {
