@@ -1,11 +1,16 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:zhot/core/theme/zhot_colors.dart';
 import 'package:zhot/services/app_update_service.dart';
 import 'package:zhot/widgets/zhot_shared_widgets.dart';
 
-/// Soft UI Evolution bottom sheet that lets users download and install a new
-/// Zhot APK directly inside the app with live progress feedback.
+/// Soft UI Evolution bottom sheet for fast in-app updates:
+/// - If the APK is already cached on device (e.g. installer was cancelled),
+///   shows an instant "Install Now" button with zero re-download!
+/// - Otherwise streams the download (resuming partial files if interrupted)
+///   and launches Android's installer immediately without navigating to Settings.
 Future<void> showUpdateDialogSheet({
   required BuildContext context,
   required AppUpdateRelease release,
@@ -41,19 +46,52 @@ class _UpdateSheetContent extends StatefulWidget {
 
 class _UpdateSheetContentState extends State<_UpdateSheetContent> {
   bool _isDownloading = false;
+  bool _alreadyDownloaded = false;
+  File? _cachedApk;
   double _progress = 0;
   String? _error;
 
-  Future<void> _startDownload() async {
+  @override
+  void initState() {
+    super.initState();
+    _checkCachedApk();
+  }
+
+  Future<void> _checkCachedApk() async {
+    final cached = await widget.updateService.getDownloadedApk(widget.release);
+    if (!mounted) return;
+    if (cached != null) {
+      setState(() {
+        _alreadyDownloaded = true;
+        _cachedApk = cached;
+      });
+    }
+  }
+
+  Future<void> _installOrDownload({bool forceFresh = false}) async {
     if (_isDownloading) return;
+
+    // Instant install path when already downloaded
+    if (!forceFresh && _alreadyDownloaded && _cachedApk != null) {
+      setState(() => _error = null);
+      final err = await widget.updateService.installApkFile(_cachedApk!);
+      if (!mounted) return;
+      if (err != null) {
+        setState(() => _error = err);
+      }
+      return;
+    }
+
     setState(() {
       _isDownloading = true;
+      _alreadyDownloaded = false;
       _progress = 0;
       _error = null;
     });
 
     final error = await widget.updateService.downloadAndInstall(
       release: widget.release,
+      forceFreshDownload: forceFresh,
       onProgress: (value) {
         if (mounted) {
           setState(() => _progress = value);
@@ -62,14 +100,16 @@ class _UpdateSheetContentState extends State<_UpdateSheetContent> {
     );
 
     if (!mounted) return;
-    if (error != null) {
-      setState(() {
-        _isDownloading = false;
-        _error = error;
-      });
-    } else {
-      Navigator.of(context).pop();
-    }
+    final cachedNow =
+        await widget.updateService.getDownloadedApk(widget.release);
+    if (!mounted) return;
+
+    setState(() {
+      _isDownloading = false;
+      _alreadyDownloaded = cachedNow != null;
+      _cachedApk = cachedNow;
+      _error = error;
+    });
   }
 
   @override
@@ -96,11 +136,15 @@ class _UpdateSheetContentState extends State<_UpdateSheetContent> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Zhot v${widget.release.version} Available',
+                        _alreadyDownloaded
+                            ? 'Zhot v${widget.release.version} Ready to Install'
+                            : 'Zhot v${widget.release.version} Available',
                         style: textTheme.titleMedium,
                       ),
                       Text(
-                        'Build ${widget.release.buildNumber} • Official ThePhylax Release',
+                        _alreadyDownloaded
+                            ? 'Already downloaded on device • Tap Install Now'
+                            : 'Build ${widget.release.buildNumber} • Official ThePhylax Release',
                         style: textTheme.bodySmall,
                       ),
                     ],
@@ -174,15 +218,40 @@ class _UpdateSheetContentState extends State<_UpdateSheetContent> {
                 Expanded(
                   flex: 2,
                   child: ElevatedButton.icon(
-                    onPressed: _isDownloading ? null : _startDownload,
-                    icon: const Icon(LucideIcons.download, size: 18),
+                    onPressed: _isDownloading ? null : _installOrDownload,
+                    icon: Icon(
+                      _alreadyDownloaded
+                          ? LucideIcons.packageCheck
+                          : LucideIcons.download,
+                      size: 18,
+                    ),
                     label: Text(
-                      _isDownloading ? 'Downloading...' : 'Update Now',
+                      _isDownloading
+                          ? 'Downloading...'
+                          : _alreadyDownloaded
+                              ? 'Install Now'
+                              : _error != null
+                                  ? 'Resume Update'
+                                  : 'Update Now',
                     ),
                   ),
                 ),
               ],
             ),
+            if (_alreadyDownloaded && !_isDownloading) ...[
+              const SizedBox(height: 6),
+              Center(
+                child: TextButton(
+                  onPressed: () => _installOrDownload(forceFresh: true),
+                  child: Text(
+                    'Re-download installer',
+                    style: textTheme.bodySmall?.copyWith(
+                      color: palette.accentSlate,
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       ),

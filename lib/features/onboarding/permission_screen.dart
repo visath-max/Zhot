@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import 'package:zhot/core/theme/zhot_colors.dart';
+import 'package:zhot/features/settings/privacy_policy_screen.dart';
 import 'package:zhot/state/zhot_controller.dart';
 import 'package:zhot/widgets/zhot_shared_widgets.dart';
 
@@ -128,7 +129,31 @@ class PermissionScreen extends StatelessWidget {
                       ),
                     ),
                   ],
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 16),
+                  Center(
+                    child: TextButton.icon(
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const PrivacyPolicyScreen(),
+                          ),
+                        );
+                      },
+                      icon: Icon(
+                        LucideIcons.shieldCheck,
+                        size: 15,
+                        color: palette.accentSlate,
+                      ),
+                      label: Text(
+                        'Read Privacy Policy',
+                        style: textTheme.labelMedium?.copyWith(
+                          color: palette.accentSlate,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
                   Center(
                     child: Text(
                       'from ThePhylax • thephylax.com',

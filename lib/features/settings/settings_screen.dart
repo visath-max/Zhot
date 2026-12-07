@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:zhot/core/theme/zhot_colors.dart';
 import 'package:zhot/core/utils/responsive.dart';
 import 'package:zhot/features/lock/app_lock_screen.dart';
+import 'package:zhot/features/settings/privacy_policy_screen.dart';
 import 'package:zhot/services/app_update_service.dart';
 import 'package:zhot/state/zhot_controller.dart';
 import 'package:zhot/widgets/update_dialog_sheet.dart';
@@ -523,37 +524,63 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 20),
 
-                // 5. About ThePhylax
-                const _SettingsGroupTitle(title: 'About'),
+                // 5. Privacy & About ThePhylax
+                const _SettingsGroupTitle(title: 'Privacy & About'),
                 const SizedBox(height: 8),
                 ZhotSoftCard(
                   borderRadius: 20,
                   padding: const EdgeInsets.all(16),
-                  onTap: _openThePhylaxWebsite,
-                  child: Row(
+                  child: Column(
                     children: [
-                      const ZhotBrandMark(size: 44, borderRadius: 12),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Zhot by ThePhylax',
-                              style: textTheme.titleSmall,
+                      _SettingsActionRow(
+                        icon: LucideIcons.shieldCheck,
+                        title: 'Privacy Policy',
+                        subtitle:
+                            '100% on-device privacy & permissions explained',
+                        onTap: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const PrivacyPolicyScreen(),
                             ),
-                            const SizedBox(height: 2),
-                            Text(
-                              'thephylax.com • 100% Offline Privacy',
-                              style: textTheme.bodySmall,
-                            ),
-                          ],
-                        ),
+                          );
+                        },
                       ),
-                      Icon(
-                        LucideIcons.externalLink,
-                        size: 17,
-                        color: palette.textSecondary,
+                      const SizedBox(height: 12),
+                      const Divider(),
+                      const SizedBox(height: 12),
+                      InkWell(
+                        onTap: _openThePhylaxWebsite,
+                        borderRadius: BorderRadius.circular(14),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Row(
+                            children: [
+                              const ZhotBrandMark(size: 40, borderRadius: 11),
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Zhot by ThePhylax',
+                                      style: textTheme.titleSmall,
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'thephylax.com',
+                                      style: textTheme.bodySmall,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Icon(
+                                LucideIcons.externalLink,
+                                size: 17,
+                                color: palette.textSecondary,
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ],
                   ),

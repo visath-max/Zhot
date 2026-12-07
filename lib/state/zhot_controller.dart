@@ -11,12 +11,10 @@ import 'package:zhot/services/app_update_service.dart';
 import 'package:zhot/services/background_sync_service.dart';
 import 'package:zhot/services/gallery_service.dart';
 import 'package:zhot/services/notification_service.dart';
-import 'package:zhot/services/payment_summary_service.dart';
 
 class ZhotController extends ChangeNotifier {
   ZhotController({
     this.galleryService = const GalleryService(),
-    this.paymentSummaryService = const PaymentSummaryService(),
     AppLockService? appLockService,
   }) : appLockService = appLockService ?? AppLockService();
 
@@ -24,7 +22,6 @@ class ZhotController extends ChangeNotifier {
   static const String _otpAgePrefKey = 'zhot_otp_max_age_days';
 
   final GalleryService galleryService;
-  final PaymentSummaryService paymentSummaryService;
   final AppLockService appLockService;
 
   ZhotDatabase? _database;
@@ -44,8 +41,8 @@ class ZhotController extends ChangeNotifier {
   bool _isAppLocked = false;
   DateTime? _pausedAt;
 
-  String _appVersion = '1.4.0';
-  int _appBuildNumber = 5;
+  String _appVersion = '1.4.1';
+  int _appBuildNumber = 6;
 
   ScreenshotCategory _activeCategory = ScreenshotCategory.all;
   List<ScreenshotRecord> _screenshots = const [];
@@ -54,7 +51,6 @@ class ZhotController extends ChangeNotifier {
   };
   int _totalStorageBytes = 0;
   JunkSummary _junkSummary = JunkSummary.empty;
-  MonthlyPaymentSummary _monthlyPaymentSummary = MonthlyPaymentSummary.empty;
   IndexingProgress _indexingProgress = IndexingProgress.idle;
   String? _statusMessage;
 
@@ -83,7 +79,6 @@ class ZhotController extends ChangeNotifier {
   int get totalCount => _categoryCounts[ScreenshotCategory.all] ?? 0;
   int get totalStorageBytes => _totalStorageBytes;
   JunkSummary get junkSummary => _junkSummary;
-  MonthlyPaymentSummary get monthlyPaymentSummary => _monthlyPaymentSummary;
   IndexingProgress get indexingProgress => _indexingProgress;
   String? get statusMessage => _statusMessage;
 
@@ -398,13 +393,6 @@ class ZhotController extends ChangeNotifier {
     _categoryCounts = db.getCategoryCounts();
     _totalStorageBytes = db.getTotalStorageBytes();
     _junkSummary = db.getJunkSummary(otpMaxAgeDays: _otpMaxAgeDays);
-
-    final paymentRecords = db.listScreenshots(
-      category: ScreenshotCategory.payments,
-    );
-    _monthlyPaymentSummary =
-        paymentSummaryService.summarizeCurrentMonth(paymentRecords);
-
     _screenshots = db.listScreenshots(category: _activeCategory);
   }
 

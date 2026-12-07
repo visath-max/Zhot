@@ -27,10 +27,11 @@
 - **App Lock (4-Digit PIN + Fingerprint / Face)** — Enable full App Lock from Settings with salted SHA-256 PIN protection, biometric unlock (`local_auth`), and configurable auto-lock delay (*Instant / 1 min / 5 min*).
 - **Dual Offline AI Pipeline** — Extracts readable text via on-device ML Kit OCR (`google_mlkit_text_recognition`) and visual object tags (`google_mlkit_image_labeling`).
 - **Millisecond Local Search (SQLite FTS5)** — Full-text prefix search with BM25 ranking and substring fallback across extracted text, visual labels, and filenames.
-- **Smart Auto-Buckets & Monthly Payment Slips Summary** — Automatically organizes screenshots into *Payments*, *OTPs & Codes*, *Links & Shop*, *Contacts & Wi-Fi*, and *Visuals*, plus auto-calculates monthly `LKR / Rs. / INR / USD / EUR` receipt totals offline inside the Payments bucket.
+- **Smart Auto-Buckets** — Automatically organizes screenshots into *Payments*, *OTPs & Codes*, *Links & Shop*, *Contacts & Wi-Fi*, and *Visuals*.
 - **Instant Action Chips & Screenshot Reminders** — One-tap *Copy OTP*, *Open Link*, *Call / Copy Phone*, *Copy Email*, *Copy Reference*, *Copy Wi-Fi Password*, *Copy All Text*, and *Remind Me* (local scheduled notifications for bills, flight tickets, or timetables).
 - **Safe Junk Auto-Cleaner** — Identifies expired OTP screenshots (configurable 3 / 7 / 14 / 30 days) and exact SHA-256 duplicate copies (keeping originals safe), using Android's native Scoped Storage single-popup Batch Trash.
-- **Background Indexing & Update Notifications** — Battery-safe WorkManager continues scans when the app is minimized and notifies users when a new release is published at `https://thephylax.com/zhot/version.json`.
+- **Background Indexing & Smart Resumable Updates** — Battery-safe WorkManager continues scans when minimized, notifies users when a new release is live at `https://thephylax.com/zhot/version.json`, caches downloaded APKs so cancelled installs resume instantly without re-downloading, and supports HTTP Range resume.
+- **In-App Privacy Policy** — Transparent, self-contained Privacy Policy readable directly inside Settings and Onboarding with zero external redirects.
 - **Soft UI Evolution Design** — Matte Light & Dark themes, separated pinned top bar + search bar, parallax Smart Buckets sheet, single seamless `from ThePhylax` launch screen, monochrome Lucide icons, and responsive grid breakpoints.
 
 ## Architecture

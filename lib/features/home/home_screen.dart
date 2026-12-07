@@ -14,7 +14,6 @@ import 'package:zhot/features/search/search_screen.dart';
 import 'package:zhot/features/settings/settings_screen.dart';
 import 'package:zhot/services/ai_indexer_service.dart';
 import 'package:zhot/services/app_update_service.dart';
-import 'package:zhot/services/payment_summary_service.dart';
 import 'package:zhot/state/zhot_controller.dart';
 import 'package:zhot/widgets/screenshot_thumbnail.dart';
 import 'package:zhot/widgets/update_dialog_sheet.dart';
@@ -148,9 +147,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
                                   // Smart Buckets Section
                                   _SmartBucketsSection(pad: pad),
-
-                                  // Conditional Monthly Payment Slips Summary (in Payments bucket)
-                                  _MonthlyPaymentBannerSection(pad: pad),
 
                                   // Conditional Junk Auto-Cleaner Card
                                   _JunkBannerSection(
@@ -674,94 +670,6 @@ class _SmartBucketsSection extends StatelessWidget {
               ),
             ),
           ],
-        );
-      },
-    );
-  }
-}
-
-class _MonthlyPaymentBannerSection extends StatelessWidget {
-  const _MonthlyPaymentBannerSection({required this.pad});
-
-  final double pad;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = context.palette;
-    final textTheme = Theme.of(context).textTheme;
-
-    return Selector<ZhotController,
-        (ScreenshotCategory, MonthlyPaymentSummary)>(
-      selector: (_, c) => (c.activeCategory, c.monthlyPaymentSummary),
-      builder: (context, data, _) {
-        final category = data.$1;
-        final summary = data.$2;
-        if (category != ScreenshotCategory.payments || !summary.hasTotals) {
-          return const SizedBox.shrink();
-        }
-
-        final primary = summary.totals.first;
-        final secondaryTotals = summary.totals
-            .skip(1)
-            .map((t) => t.formattedTotal)
-            .join(' • ');
-
-        return Padding(
-          padding: EdgeInsets.fromLTRB(pad, 16, pad, 0),
-          child: ZhotSoftCard(
-            color: palette.headerCard,
-            borderRadius: 22,
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                Container(
-                  width: 44,
-                  height: 44,
-                  decoration: BoxDecoration(
-                    color: palette.card,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Icon(
-                    LucideIcons.wallet,
-                    size: 20,
-                    color: palette.textPrimary,
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '${summary.monthLabel.toUpperCase()} SLIPS TOTAL',
-                        style: textTheme.labelMedium?.copyWith(
-                          letterSpacing: 0.7,
-                          fontSize: 10.5,
-                        ),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        primary.formattedTotal,
-                        style: textTheme.titleLarge?.copyWith(
-                          fontWeight: FontWeight.w700,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        secondaryTotals.isNotEmpty
-                            ? '$secondaryTotals • ${summary.totalSlipsInMonth} slips'
-                            : '${summary.totalSlipsInMonth} ${summary.totalSlipsInMonth == 1 ? 'receipt' : 'receipts'} auto-parsed offline',
-                        style: textTheme.bodySmall,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
         );
       },
     );
