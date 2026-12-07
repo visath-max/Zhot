@@ -5,38 +5,27 @@ import 'package:zhot/data/db/zhot_database.dart';
 import 'package:zhot/data/models/screenshot_category.dart';
 import 'package:zhot/data/models/screenshot_record.dart';
 import 'package:zhot/data/models/screenshot_reminder.dart';
-import 'package:zhot/data/models/study_pack.dart';
 import 'package:zhot/services/ai_indexer_service.dart';
+import 'package:zhot/services/app_lock_service.dart';
 import 'package:zhot/services/app_update_service.dart';
 import 'package:zhot/services/background_sync_service.dart';
-import 'package:zhot/services/biometric_vault_service.dart';
 import 'package:zhot/services/gallery_service.dart';
 import 'package:zhot/services/notification_service.dart';
 import 'package:zhot/services/payment_summary_service.dart';
-import 'package:zhot/services/short_notes_service.dart';
-import 'package:zhot/services/study_pdf_service.dart';
-
-enum ZhotHomeMode { vault, study }
 
 class ZhotController extends ChangeNotifier {
   ZhotController({
     this.galleryService = const GalleryService(),
-    this.shortNotesService = const ShortNotesService(),
-    this.studyPdfService = const StudyPdfService(),
     this.paymentSummaryService = const PaymentSummaryService(),
-    BiometricVaultService? biometricService,
-  }) : biometricService = biometricService ?? BiometricVaultService();
+    AppLockService? appLockService,
+  }) : appLockService = appLockService ?? AppLockService();
 
   static const String _themePrefKey = 'zhot_theme_mode';
   static const String _otpAgePrefKey = 'zhot_otp_max_age_days';
-  static const String _cameraStudyEnabledKey = 'zhot_camera_study_enabled';
-  static const String _cameraScanDaysKey = 'zhot_camera_scan_days';
 
   final GalleryService galleryService;
-  final ShortNotesService shortNotesService;
-  final StudyPdfService studyPdfService;
   final PaymentSummaryService paymentSummaryService;
-  final BiometricVaultService biometricService;
+  final AppLockService appLockService;
 
   ZhotDatabase? _database;
   AiIndexerService? _indexer;
@@ -45,16 +34,19 @@ class ZhotController extends ChangeNotifier {
   bool _hasPermission = false;
   bool _permissionPermanentlyDenied = false;
   ThemeMode _themeMode = ThemeMode.light;
-  ZhotHomeMode _homeMode = ZhotHomeMode.vault;
-
   int _otpMaxAgeDays = 7;
-  bool _cameraStudyScanEnabled = true;
-  int _cameraScanMaxAgeDays = 90; // 30, 90, or 0 (All)
 
-  String _appVersion = '1.3.0';
-  int _appBuildNumber = 4;
+  // App Lock state (Settings-controlled 4-digit PIN + Fingerprint/Face)
+  bool _isAppLockEnabled = false;
+  bool _appLockBiometricEnabled = true;
+  bool _biometricAvailable = false;
+  int _appLockTimeoutSeconds = 0;
+  bool _isAppLocked = false;
+  DateTime? _pausedAt;
 
-  // Vault state
+  String _appVersion = '1.4.0';
+  int _appBuildNumber = 5;
+
   ScreenshotCategory _activeCategory = ScreenshotCategory.all;
   List<ScreenshotRecord> _screenshots = const [];
   Map<ScreenshotCategory, int> _categoryCounts = {
@@ -63,30 +55,23 @@ class ZhotController extends ChangeNotifier {
   int _totalStorageBytes = 0;
   JunkSummary _junkSummary = JunkSummary.empty;
   MonthlyPaymentSummary _monthlyPaymentSummary = MonthlyPaymentSummary.empty;
-  int _lockedCount = 0;
   IndexingProgress _indexingProgress = IndexingProgress.idle;
   String? _statusMessage;
 
-  // Study Packs state
-  String _activeStudySubject = 'All';
-  List<StudyPack> _studyPacks = const [];
-  List<String> _studySubjects = const [];
-  int _totalStudyPages = 0;
-  IndexingProgress _studyScanProgress = IndexingProgress.idle;
-  String? _studyStatusMessage;
-
   DateTime _lastProgressNotify = DateTime.fromMillisecondsSinceEpoch(0);
-  DateTime _lastStudyProgressNotify = DateTime.fromMillisecondsSinceEpoch(0);
 
   bool get isBooting => _isBooting;
   bool get hasPermission => _hasPermission;
   bool get permissionPermanentlyDenied => _permissionPermanentlyDenied;
   ThemeMode get themeMode => _themeMode;
-  ZhotHomeMode get homeMode => _homeMode;
-
   int get otpMaxAgeDays => _otpMaxAgeDays;
-  bool get cameraStudyScanEnabled => _cameraStudyScanEnabled;
-  int get cameraScanMaxAgeDays => _cameraScanMaxAgeDays;
+
+  bool get isAppLockEnabled => _isAppLockEnabled;
+  bool get appLockBiometricEnabled =>
+      _appLockBiometricEnabled && _biometricAvailable;
+  bool get biometricAvailable => _biometricAvailable;
+  int get appLockTimeoutSeconds => _appLockTimeoutSeconds;
+  bool get isAppLocked => _isAppLockEnabled && _isAppLocked;
 
   String get appVersion => _appVersion;
   int get appBuildNumber => _appBuildNumber;
@@ -99,16 +84,8 @@ class ZhotController extends ChangeNotifier {
   int get totalStorageBytes => _totalStorageBytes;
   JunkSummary get junkSummary => _junkSummary;
   MonthlyPaymentSummary get monthlyPaymentSummary => _monthlyPaymentSummary;
-  int get lockedCount => _lockedCount;
   IndexingProgress get indexingProgress => _indexingProgress;
   String? get statusMessage => _statusMessage;
-
-  String get activeStudySubject => _activeStudySubject;
-  List<StudyPack> get studyPacks => _studyPacks;
-  List<String> get studySubjects => _studySubjects;
-  int get totalStudyPages => _totalStudyPages;
-  IndexingProgress get studyScanProgress => _studyScanProgress;
-  String? get studyStatusMessage => _studyStatusMessage;
 
   Future<void> initialize() async {
     _isBooting = true;
@@ -121,8 +98,13 @@ class ZhotController extends ChangeNotifier {
       final savedTheme = prefs.getString(_themePrefKey);
       _themeMode = savedTheme == 'dark' ? ThemeMode.dark : ThemeMode.light;
       _otpMaxAgeDays = prefs.getInt(_otpAgePrefKey) ?? 7;
-      _cameraStudyScanEnabled = prefs.getBool(_cameraStudyEnabledKey) ?? true;
-      _cameraScanMaxAgeDays = prefs.getInt(_cameraScanDaysKey) ?? 90;
+
+      final lockSettings = await appLockService.loadSettings();
+      _isAppLockEnabled = lockSettings.enabled;
+      _appLockBiometricEnabled = lockSettings.biometricEnabled;
+      _appLockTimeoutSeconds = lockSettings.timeoutSeconds;
+      _biometricAvailable = await appLockService.isBiometricAvailable();
+      _isAppLocked = _isAppLockEnabled;
 
       try {
         final info = await PackageInfo.fromPlatform();
@@ -166,14 +148,6 @@ class ZhotController extends ChangeNotifier {
     }
   }
 
-  /// Called when the app goes to background: if a scan is currently running,
-  /// hand off continuation to Android WorkManager so indexing finishes cleanly.
-  void onAppPaused() {
-    if (_hasPermission && _indexingProgress.isRunning) {
-      BackgroundSyncService.enqueueImmediateBackgroundScan();
-    }
-  }
-
   Future<void> requestGalleryPermission() async {
     final granted = await galleryService.requestPermission();
     _hasPermission = granted;
@@ -191,18 +165,88 @@ class ZhotController extends ChangeNotifier {
     await galleryService.openAppSettings();
   }
 
-  Future<void> recheckPermissionAfterResume() async {
-    if (_hasPermission) return;
-    final granted = await galleryService.hasPermission();
-    if (granted) {
-      _hasPermission = true;
-      _permissionPermanentlyDenied = false;
-      notifyListeners();
-      _reloadFromDatabase();
-      await BackgroundSyncService.initializeAndSchedule();
-      await runDeltaScan();
+  void onAppPaused() {
+    _pausedAt = DateTime.now();
+    if (_hasPermission && _indexingProgress.isRunning) {
+      BackgroundSyncService.enqueueImmediateBackgroundScan();
     }
   }
+
+  Future<void> onAppResumed() async {
+    if (_isAppLockEnabled && !_isAppLocked && _pausedAt != null) {
+      final elapsedSeconds = DateTime.now().difference(_pausedAt!).inSeconds;
+      if (elapsedSeconds >= _appLockTimeoutSeconds) {
+        _isAppLocked = true;
+        notifyListeners();
+      }
+    }
+    _pausedAt = null;
+
+    if (!_hasPermission) {
+      final granted = await galleryService.hasPermission();
+      if (granted) {
+        _hasPermission = true;
+        _permissionPermanentlyDenied = false;
+        notifyListeners();
+        _reloadFromDatabase();
+        await BackgroundSyncService.initializeAndSchedule();
+        await runDeltaScan();
+      }
+    }
+  }
+
+  // --- App Lock Actions ---
+
+  Future<void> enableAppLockWithPin(String pin) async {
+    await appLockService.enableWithPin(pin);
+    _isAppLockEnabled = true;
+    _isAppLocked = false; // already authenticated during setup
+    notifyListeners();
+  }
+
+  Future<void> changeAppLockPin(String newPin) async {
+    await appLockService.updatePin(newPin);
+    notifyListeners();
+  }
+
+  Future<void> disableAppLock() async {
+    await appLockService.disableAppLock();
+    _isAppLockEnabled = false;
+    _isAppLocked = false;
+    notifyListeners();
+  }
+
+  Future<void> setAppLockBiometricEnabled(bool enabled) async {
+    _appLockBiometricEnabled = enabled;
+    await appLockService.setBiometricEnabled(enabled);
+    notifyListeners();
+  }
+
+  Future<void> setAppLockTimeoutSeconds(int seconds) async {
+    _appLockTimeoutSeconds = seconds;
+    await appLockService.setTimeoutSeconds(seconds);
+    notifyListeners();
+  }
+
+  Future<bool> unlockWithPin(String pin) async {
+    final ok = await appLockService.verifyPin(pin);
+    if (ok) {
+      _isAppLocked = false;
+      notifyListeners();
+    }
+    return ok;
+  }
+
+  Future<bool> unlockWithBiometric() async {
+    final ok = await appLockService.authenticateBiometric();
+    if (ok) {
+      _isAppLocked = false;
+      notifyListeners();
+    }
+    return ok;
+  }
+
+  // --- Theme & Vault Actions ---
 
   Future<void> toggleTheme() async {
     _themeMode =
@@ -215,18 +259,6 @@ class ZhotController extends ChangeNotifier {
     );
   }
 
-  void setHomeMode(ZhotHomeMode mode) {
-    if (_homeMode == mode) return;
-    _homeMode = mode;
-    notifyListeners();
-    if (mode == ZhotHomeMode.study &&
-        _cameraStudyScanEnabled &&
-        _studyPacks.isEmpty &&
-        !_studyScanProgress.isRunning) {
-      Future<void>.microtask(runCameraStudyScan);
-    }
-  }
-
   Future<void> setOtpMaxAgeDays(int days) async {
     if (_otpMaxAgeDays == days) return;
     _otpMaxAgeDays = days;
@@ -236,32 +268,9 @@ class ZhotController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> setCameraStudyScanEnabled(bool enabled) async {
-    if (_cameraStudyScanEnabled == enabled) return;
-    _cameraStudyScanEnabled = enabled;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_cameraStudyEnabledKey, enabled);
-    notifyListeners();
-  }
-
-  Future<void> setCameraScanMaxAgeDays(int days) async {
-    if (_cameraScanMaxAgeDays == days) return;
-    _cameraScanMaxAgeDays = days;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(_cameraScanDaysKey, days);
-    notifyListeners();
-  }
-
   void selectCategory(ScreenshotCategory category) {
     if (_activeCategory == category) return;
     _activeCategory = category;
-    _reloadFromDatabase();
-    notifyListeners();
-  }
-
-  void selectStudySubject(String subject) {
-    if (_activeStudySubject == subject) return;
-    _activeStudySubject = subject;
     _reloadFromDatabase();
     notifyListeners();
   }
@@ -307,63 +316,10 @@ class ZhotController extends ChangeNotifier {
     }
   }
 
-  /// Scans Camera photos for whiteboards, lecture slides, and notebook pages.
-  Future<void> runCameraStudyScan({bool clearSkipCache = false}) async {
-    if (!_hasPermission ||
-        _indexer == null ||
-        _studyScanProgress.isRunning) {
-      return;
-    }
-
-    if (clearSkipCache) {
-      _database?.clearCameraScanCache();
-    }
-
-    _studyStatusMessage = null;
-    notifyListeners();
-
-    try {
-      final result = await _indexer!.runCameraStudyScan(
-        maxAgeDays: _cameraScanMaxAgeDays,
-        onProgress: (progress) {
-          _studyScanProgress = progress;
-          final now = DateTime.now();
-          final isBatchMilestone =
-              progress.processed > 0 && progress.processed % 15 == 0;
-          final shouldNotify = !progress.isRunning ||
-              isBatchMilestone ||
-              now.difference(_lastStudyProgressNotify).inMilliseconds >= 280;
-
-          if (isBatchMilestone || !progress.isRunning) {
-            _reloadFromDatabase();
-          }
-
-          if (shouldNotify) {
-            _lastStudyProgressNotify = now;
-            notifyListeners();
-          }
-        },
-      );
-
-      _studyScanProgress = result;
-      _reloadFromDatabase();
-      notifyListeners();
-    } catch (e) {
-      debugPrint('Camera study scan error: $e');
-      _studyScanProgress = IndexingProgress.idle;
-      _studyStatusMessage = 'Board scan interrupted. Tap Scan Boards to retry.';
-      notifyListeners();
-    }
-  }
-
-  /// Clears all indexed metadata (never deletes actual gallery photos) and re-scans.
   Future<void> rebuildLocalIndex() async {
     final db = _database;
     if (db == null || _indexingProgress.isRunning) return;
-    final allIds = db
-        .getIndexedAssetTimestamps(source: MediaSource.screenshots)
-        .keys
-        .toList(growable: false);
+    final allIds = db.getIndexedAssetTimestamps().keys.toList(growable: false);
     if (allIds.isNotEmpty) {
       db.deleteByIds(allIds);
     }
@@ -385,63 +341,6 @@ class ZhotController extends ChangeNotifier {
     return _database?.getById(assetId);
   }
 
-  StudyPack? getStudyPackById(String packId) {
-    return _database?.getStudyPackById(packId);
-  }
-
-  List<ScreenshotRecord> getStudyPackPages(String packId) {
-    return _database?.getPackRecords(packId) ?? const [];
-  }
-
-  ShortNotesSummary generateShortNotes(String packId) {
-    final pages = getStudyPackPages(packId);
-    return shortNotesService.generateFromRecords(pages);
-  }
-
-  void updateStudyPackMeta({
-    required String packId,
-    required String title,
-    required String subject,
-  }) {
-    _database?.updateStudyPackMeta(
-      packId: packId,
-      title: title,
-      subject: subject,
-    );
-    _reloadFromDatabase();
-    notifyListeners();
-  }
-
-  void updateStudyPackNotes({
-    required String packId,
-    required String customNotes,
-  }) {
-    _database?.updateStudyPackNotes(
-      packId: packId,
-      customNotes: customNotes,
-    );
-    _reloadFromDatabase();
-    notifyListeners();
-  }
-
-  void deleteStudyPack(String packId) {
-    _database?.deleteStudyPack(packId);
-    _reloadFromDatabase();
-    notifyListeners();
-  }
-
-  Future<void> exportStudyPackPdf(String packId) async {
-    final pack = getStudyPackById(packId);
-    if (pack == null) return;
-    final pages = getStudyPackPages(packId);
-    final summary = shortNotesService.generateFromRecords(pages);
-    await studyPdfService.exportAndShare(
-      pack: pack,
-      summary: summary,
-      pages: pages,
-    );
-  }
-
   Future<List<String>> moveToTrash(List<String> assetIds) async {
     if (assetIds.isEmpty) return const [];
     final trashed = await galleryService.moveToTrash(assetIds);
@@ -451,22 +350,6 @@ class ZhotController extends ChangeNotifier {
       notifyListeners();
     }
     return trashed;
-  }
-
-  // --- Biometric Private Vault ---
-
-  Future<bool> authenticatePrivateVault() {
-    return biometricService.authenticate();
-  }
-
-  List<ScreenshotRecord> listLockedScreenshots() {
-    return _database?.listLockedScreenshots() ?? const [];
-  }
-
-  void setRecordLocked(String assetId, bool locked) {
-    _database?.setRecordLocked(assetId, locked);
-    _reloadFromDatabase();
-    notifyListeners();
   }
 
   // --- Screenshot Reminders ---
@@ -512,31 +395,17 @@ class ZhotController extends ChangeNotifier {
   void _reloadFromDatabase() {
     final db = _database;
     if (db == null) return;
-    _categoryCounts = db.getCategoryCounts(source: MediaSource.screenshots);
-    _totalStorageBytes =
-        db.getTotalStorageBytes(source: MediaSource.screenshots);
+    _categoryCounts = db.getCategoryCounts();
+    _totalStorageBytes = db.getTotalStorageBytes();
     _junkSummary = db.getJunkSummary(otpMaxAgeDays: _otpMaxAgeDays);
-    _lockedCount = db.getLockedCount();
 
     final paymentRecords = db.listScreenshots(
       category: ScreenshotCategory.payments,
-      source: MediaSource.screenshots,
     );
     _monthlyPaymentSummary =
         paymentSummaryService.summarizeCurrentMonth(paymentRecords);
 
-    _screenshots = db.listScreenshots(
-      category: _activeCategory,
-      source: MediaSource.screenshots,
-    );
-
-    _studySubjects = db.listStudySubjects();
-    if (_activeStudySubject != 'All' &&
-        !_studySubjects.contains(_activeStudySubject)) {
-      _activeStudySubject = 'All';
-    }
-    _studyPacks = db.listStudyPacks(subject: _activeStudySubject);
-    _totalStudyPages = db.getTotalStudyPagesCount();
+    _screenshots = db.listScreenshots(category: _activeCategory);
   }
 
   @override

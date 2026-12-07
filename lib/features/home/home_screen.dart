@@ -12,8 +12,6 @@ import 'package:zhot/features/cleaner/junk_cleaner_screen.dart';
 import 'package:zhot/features/detail/screenshot_detail_screen.dart';
 import 'package:zhot/features/search/search_screen.dart';
 import 'package:zhot/features/settings/settings_screen.dart';
-import 'package:zhot/features/study/study_packs_view.dart';
-import 'package:zhot/features/vault/private_vault_screen.dart';
 import 'package:zhot/services/ai_indexer_service.dart';
 import 'package:zhot/services/app_update_service.dart';
 import 'package:zhot/services/payment_summary_service.dart';
@@ -74,172 +72,161 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       child: Scaffold(
         backgroundColor: palette.obsidian,
-      body: SafeArea(
-        bottom: false,
-        child: ZhotResponsiveBody(
-          builder: (context, width, pad) {
-            final gridCols = ZhotResponsive.screenshotGridColumns(width);
+        body: SafeArea(
+          bottom: false,
+          child: ZhotResponsiveBody(
+            builder: (context, width, pad) {
+              final gridCols = ZhotResponsive.screenshotGridColumns(width);
 
-            return Column(
-              children: [
-                // 1. Separated Top Bar: Brand Logo + Controls + Dedicated Search Bar
-                Padding(
-                  padding: EdgeInsets.fromLTRB(pad, 10, pad, 12),
-                  child: _SeparatedTopBar(
-                    onSearchTap: () => _openSearch(context),
-                    onPrivateVaultTap: () => _openPrivateVault(context),
-                    onSettingsTap: () => _openSettings(context),
+              return Column(
+                children: [
+                  // 1. Separated Top Bar: Brand Logo + Theme/Settings + Dedicated Search Bar
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(pad, 10, pad, 12),
+                    child: _SeparatedTopBar(
+                      onSearchTap: () => _openSearch(context),
+                      onSettingsTap: () => _openSettings(context),
+                    ),
                   ),
-                ),
 
-                // 2. Scrollable Parallax Viewport (Vault or Study Packs)
-                Expanded(
-                  child: Selector<ZhotController, ZhotHomeMode>(
-                    selector: (_, c) => c.homeMode,
-                    builder: (context, mode, _) {
-                      if (mode == ZhotHomeMode.study) {
-                        return StudyPacksView(pad: pad);
-                      }
-                      return RefreshIndicator(
-                        color: palette.textPrimary,
-                        backgroundColor: palette.card,
-                        onRefresh: () =>
-                            context.read<ZhotController>().runDeltaScan(),
-                        child: CustomScrollView(
-                          scrollCacheExtent:
-                              const ScrollCacheExtent.pixels(600),
-                          physics: const AlwaysScrollableScrollPhysics(
-                            parent: BouncingScrollPhysics(),
-                          ),
-                          slivers: [
-                            // Parallax Header Card + Action Band
-                            SliverAppBar(
-                              automaticallyImplyLeading: false,
-                              backgroundColor: palette.obsidian,
-                              elevation: 0,
-                              scrolledUnderElevation: 0,
-                              pinned: false,
-                              floating: false,
-                              toolbarHeight: 0,
-                              expandedHeight: 248,
-                              flexibleSpace: FlexibleSpaceBar(
-                                collapseMode: CollapseMode.parallax,
-                                background: Padding(
-                                  padding: EdgeInsets.fromLTRB(pad, 2, pad, 14),
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.end,
-                                    children: [
-                                      const _HeaderStatsCard(),
-                                      const SizedBox(height: 12),
-                                      _ObsidianActionRow(
-                                        onCleanTap: () => _openCleaner(context),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-
-                            // Lower Soft Off-White Sheet gliding over the parallax header
-                            SliverToBoxAdapter(
-                              child: Container(
-                                decoration: BoxDecoration(
-                                  color: palette.canvas,
-                                  borderRadius: const BorderRadius.vertical(
-                                    top: Radius.circular(30),
-                                  ),
-                                ),
+                  // 2. Scrollable Parallax Viewport
+                  Expanded(
+                    child: RefreshIndicator(
+                      color: palette.textPrimary,
+                      backgroundColor: palette.card,
+                      onRefresh: () =>
+                          context.read<ZhotController>().runDeltaScan(),
+                      child: CustomScrollView(
+                        scrollCacheExtent: const ScrollCacheExtent.pixels(600),
+                        physics: const AlwaysScrollableScrollPhysics(
+                          parent: BouncingScrollPhysics(),
+                        ),
+                        slivers: [
+                          // Parallax Header Card + Action Band
+                          SliverAppBar(
+                            automaticallyImplyLeading: false,
+                            backgroundColor: palette.obsidian,
+                            elevation: 0,
+                            scrolledUnderElevation: 0,
+                            pinned: false,
+                            floating: false,
+                            toolbarHeight: 0,
+                            expandedHeight: 248,
+                            flexibleSpace: FlexibleSpaceBar(
+                              collapseMode: CollapseMode.parallax,
+                              background: Padding(
+                                padding: EdgeInsets.fromLTRB(pad, 2, pad, 14),
                                 child: Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
+                                  mainAxisAlignment: MainAxisAlignment.end,
                                   children: [
-                                    const SizedBox(height: 10),
-                                    const ZhotSheetHandle(),
-                                    const SizedBox(height: 18),
-
-                                    // Smart Buckets Section (isolated Selector)
-                                    _SmartBucketsSection(pad: pad),
-
-                                    // Conditional Monthly Payment Slips Summary (in Payments bucket)
-                                    _MonthlyPaymentBannerSection(pad: pad),
-
-                                    // Conditional Junk Auto-Cleaner Card (isolated Selector)
-                                    _JunkBannerSection(
-                                      pad: pad,
-                                      onTap: () => _openCleaner(context),
-                                    ),
-
-                                    // Status Error Note (if any)
-                                    Selector<ZhotController, String?>(
-                                      selector: (_, c) => c.statusMessage,
-                                      builder: (context, msg, _) {
-                                        if (msg == null) {
-                                          return const SizedBox.shrink();
-                                        }
-                                        return Padding(
-                                          padding: EdgeInsets.fromLTRB(
-                                            pad,
-                                            12,
-                                            pad,
-                                            0,
-                                          ),
-                                          child: Text(
-                                            msg,
-                                            style: Theme.of(context)
-                                                .textTheme
-                                                .bodySmall
-                                                ?.copyWith(
-                                                  color: palette.accentDanger,
-                                                ),
-                                          ),
-                                        );
-                                      },
-                                    ),
-
-                                    const SizedBox(height: 20),
-
-                                    // Screenshots Section Header
-                                    Selector<ZhotController,
-                                        (ScreenshotCategory, int)>(
-                                      selector: (_, c) => (
-                                        c.activeCategory,
-                                        c.screenshots.length,
-                                      ),
-                                      builder: (context, data, _) {
-                                        return Padding(
-                                          padding: EdgeInsets.symmetric(
-                                            horizontal: pad,
-                                          ),
-                                          child: ZhotSectionHeader(
-                                            title: data.$1.label,
-                                            trailing: '${data.$2} items',
-                                          ),
-                                        );
-                                      },
-                                    ),
+                                    const _HeaderStatsCard(),
                                     const SizedBox(height: 12),
+                                    _ObsidianActionRow(
+                                      onCleanTap: () => _openCleaner(context),
+                                    ),
                                   ],
                                 ),
                               ),
                             ),
+                          ),
 
-                            // Screenshots Grid (isolated Selector so scan ticks never jank scroll)
-                            _ScreenshotsGridSliver(
-                              pad: pad,
-                              gridCols: gridCols,
-                              onOpenDetail: (id) => _openDetail(context, id),
+                          // Lower Soft Off-White Sheet gliding over parallax header
+                          SliverToBoxAdapter(
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: palette.canvas,
+                                borderRadius: const BorderRadius.vertical(
+                                  top: Radius.circular(30),
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  const SizedBox(height: 10),
+                                  const ZhotSheetHandle(),
+                                  const SizedBox(height: 18),
+
+                                  // Smart Buckets Section
+                                  _SmartBucketsSection(pad: pad),
+
+                                  // Conditional Monthly Payment Slips Summary (in Payments bucket)
+                                  _MonthlyPaymentBannerSection(pad: pad),
+
+                                  // Conditional Junk Auto-Cleaner Card
+                                  _JunkBannerSection(
+                                    pad: pad,
+                                    onTap: () => _openCleaner(context),
+                                  ),
+
+                                  // Status Error Note (if any)
+                                  Selector<ZhotController, String?>(
+                                    selector: (_, c) => c.statusMessage,
+                                    builder: (context, msg, _) {
+                                      if (msg == null) {
+                                        return const SizedBox.shrink();
+                                      }
+                                      return Padding(
+                                        padding: EdgeInsets.fromLTRB(
+                                          pad,
+                                          12,
+                                          pad,
+                                          0,
+                                        ),
+                                        child: Text(
+                                          msg,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .bodySmall
+                                              ?.copyWith(
+                                                color: palette.accentDanger,
+                                              ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+
+                                  const SizedBox(height: 20),
+
+                                  // Screenshots Section Header
+                                  Selector<ZhotController,
+                                      (ScreenshotCategory, int)>(
+                                    selector: (_, c) => (
+                                      c.activeCategory,
+                                      c.screenshots.length,
+                                    ),
+                                    builder: (context, data, _) {
+                                      return Padding(
+                                        padding: EdgeInsets.symmetric(
+                                          horizontal: pad,
+                                        ),
+                                        child: ZhotSectionHeader(
+                                          title: data.$1.label,
+                                          trailing: '${data.$2} items',
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                  const SizedBox(height: 12),
+                                ],
+                              ),
                             ),
-                          ],
-                        ),
-                      );
-                    },
+                          ),
+
+                          // Screenshots Grid
+                          _ScreenshotsGridSliver(
+                            pad: pad,
+                            gridCols: gridCols,
+                            onOpenDetail: (id) => _openDetail(context, id),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-                ),
-              ],
-            );
-          },
+                ],
+              );
+            },
+          ),
         ),
-      ),
       ),
     );
   }
@@ -262,12 +249,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void _openPrivateVault(BuildContext context) {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => const PrivateVaultScreen()),
-    );
-  }
-
   void _openDetail(BuildContext context, String assetId) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -277,17 +258,13 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-/// Separated top header containing the Zhot brand mark, theme/settings actions,
-/// and a dedicated Search bar — cleanly decoupled from the parallax stats card.
 class _SeparatedTopBar extends StatelessWidget {
   const _SeparatedTopBar({
     required this.onSearchTap,
-    required this.onPrivateVaultTap,
     required this.onSettingsTap,
   });
 
   final VoidCallback onSearchTap;
-  final VoidCallback onPrivateVaultTap;
   final VoidCallback onSettingsTap;
 
   @override
@@ -327,17 +304,12 @@ class _SeparatedTopBar extends StatelessWidget {
               builder: (context, mode, _) {
                 final isDark = mode == ThemeMode.dark;
                 return _ObsidianCircleButton(
-                  tooltip: isDark ? 'Switch to light mode' : 'Switch to dark mode',
+                  tooltip:
+                      isDark ? 'Switch to light mode' : 'Switch to dark mode',
                   icon: isDark ? LucideIcons.sun : LucideIcons.moon,
                   onTap: () => context.read<ZhotController>().toggleTheme(),
                 );
               },
-            ),
-            const SizedBox(width: 8),
-            _ObsidianCircleButton(
-              tooltip: 'Private Vault',
-              icon: LucideIcons.lock,
-              onTap: onPrivateVaultTap,
             ),
             const SizedBox(width: 8),
             _ObsidianCircleButton(
@@ -368,7 +340,7 @@ class _SeparatedTopBar extends StatelessWidget {
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      'Search screenshots, boards, notes, or objects...',
+                      'Search screenshots, text, prices, or objects...',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.bodyMedium?.copyWith(
@@ -382,100 +354,7 @@ class _SeparatedTopBar extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(height: 10),
-
-        // Clean 2-Segment Mode Switcher: Vault (Screenshots) | Study Packs (Boards & Notes)
-        Selector<ZhotController, ZhotHomeMode>(
-          selector: (_, c) => c.homeMode,
-          builder: (context, mode, _) {
-            return Container(
-              padding: const EdgeInsets.all(3),
-              decoration: BoxDecoration(
-                color: palette.obsidianControl.withValues(alpha: 0.55),
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: _ModeTabButton(
-                      label: 'Vault',
-                      icon: LucideIcons.layoutGrid,
-                      active: mode == ZhotHomeMode.vault,
-                      onTap: () => context
-                          .read<ZhotController>()
-                          .setHomeMode(ZhotHomeMode.vault),
-                    ),
-                  ),
-                  Expanded(
-                    child: _ModeTabButton(
-                      label: 'Study Packs',
-                      icon: LucideIcons.graduationCap,
-                      active: mode == ZhotHomeMode.study,
-                      onTap: () => context
-                          .read<ZhotController>()
-                          .setHomeMode(ZhotHomeMode.study),
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
-        ),
       ],
-    );
-  }
-}
-
-class _ModeTabButton extends StatelessWidget {
-  const _ModeTabButton({
-    required this.label,
-    required this.icon,
-    required this.active,
-    required this.onTap,
-  });
-
-  final String label;
-  final IconData icon;
-  final bool active;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = context.palette;
-    final textTheme = Theme.of(context).textTheme;
-
-    return Material(
-      color: active ? palette.headerCard : Colors.transparent,
-      borderRadius: BorderRadius.circular(11),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(11),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
-                icon,
-                size: 15,
-                color: active
-                    ? palette.textPrimary
-                    : palette.textOnObsidian.withValues(alpha: 0.72),
-              ),
-              const SizedBox(width: 7),
-              Text(
-                label,
-                style: textTheme.labelMedium?.copyWith(
-                  color: active
-                      ? palette.textPrimary
-                      : palette.textOnObsidian.withValues(alpha: 0.78),
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }
@@ -513,7 +392,6 @@ class _ObsidianCircleButton extends StatelessWidget {
   }
 }
 
-/// Cool alabaster Soft UI summary card that collapses smoothly with parallax.
 class _HeaderStatsCard extends StatelessWidget {
   const _HeaderStatsCard();
 
@@ -812,7 +690,8 @@ class _MonthlyPaymentBannerSection extends StatelessWidget {
     final palette = context.palette;
     final textTheme = Theme.of(context).textTheme;
 
-    return Selector<ZhotController, (ScreenshotCategory, MonthlyPaymentSummary)>(
+    return Selector<ZhotController,
+        (ScreenshotCategory, MonthlyPaymentSummary)>(
       selector: (_, c) => (c.activeCategory, c.monthlyPaymentSummary),
       builder: (context, data, _) {
         final category = data.$1;

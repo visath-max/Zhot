@@ -156,27 +156,6 @@ class _ScreenshotDetailScreenState extends State<ScreenshotDetailScreen> {
     );
   }
 
-  Future<void> _toggleLock(ScreenshotRecord record) async {
-    final controller = context.read<ZhotController>();
-    final nextLocked = !record.isLocked;
-    controller.setRecordLocked(record.assetId, nextLocked);
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(
-            nextLocked
-                ? 'Hidden in Biometric Private Vault'
-                : 'Restored to main Vault',
-          ),
-        ),
-      );
-    if (nextLocked) {
-      Navigator.of(context).pop();
-    }
-  }
-
   Future<void> _showReminderSheet(ScreenshotRecord record) async {
     final palette = context.palette;
     final textTheme = Theme.of(context).textTheme;
@@ -416,16 +395,6 @@ class _ScreenshotDetailScreenState extends State<ScreenshotDetailScreen> {
           ],
         ),
         actions: [
-          IconButton(
-            tooltip: record.isLocked
-                ? 'Unlock from Private Vault'
-                : 'Lock in Private Vault',
-            icon: Icon(
-              record.isLocked ? LucideIcons.lockOpen : LucideIcons.lock,
-              size: 18,
-            ),
-            onPressed: () => _toggleLock(record),
-          ),
           IconButton(
             tooltip: 'Share screenshot',
             icon: const Icon(LucideIcons.share2, size: 19),

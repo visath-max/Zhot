@@ -100,18 +100,6 @@ void main() {
       );
     });
 
-    test('classifies high word-count study/notes screenshot', () {
-      final result = classifier.classify(
-        ocrText:
-            'Chapter Four Binary Trees and Graph Traversal Algorithms Overview '
-            'Depth first search explores each branch completely before backtracking '
-            'while breadth first search visits every neighbor level by level using '
-            'a queue structure for shortest unweighted path computation in memory.',
-      );
-
-      expect(result.category, ScreenshotCategory.notes);
-    });
-
     test('classifies textless screenshot as visual', () {
       final result = classifier.classify(
         ocrText: '',

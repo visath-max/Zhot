@@ -4,7 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:zhot/core/theme/zhot_colors.dart';
 import 'package:zhot/core/utils/responsive.dart';
-import 'package:zhot/features/vault/private_vault_screen.dart';
+import 'package:zhot/features/lock/app_lock_screen.dart';
 import 'package:zhot/services/app_update_service.dart';
 import 'package:zhot/state/zhot_controller.dart';
 import 'package:zhot/widgets/update_dialog_sheet.dart';
@@ -20,10 +20,10 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   static const _updateService = AppUpdateService();
   static const List<int> _otpDayChoices = [3, 7, 14, 30];
-  static const List<({int days, String label})> _cameraScanChoices = [
-    (days: 30, label: '30d'),
-    (days: 90, label: '90d'),
-    (days: 0, label: 'All'),
+  static const List<({int seconds, String label})> _lockTimeoutChoices = [
+    (seconds: 0, label: 'Instant'),
+    (seconds: 60, label: '1 min'),
+    (seconds: 300, label: '5 min'),
   ];
 
   bool _checkingUpdate = false;
@@ -54,6 +54,68 @@ class _SettingsScreenState extends State<SettingsScreen> {
         context: context,
         release: result.release!,
         updateService: _updateService,
+      );
+    }
+  }
+
+  Future<void> _handleAppLockToggle(bool nextValue) async {
+    final controller = context.read<ZhotController>();
+    if (nextValue) {
+      final created = await Navigator.of(context).push<bool>(
+        MaterialPageRoute<bool>(
+          builder: (_) => const AppLockScreen(mode: AppLockScreenMode.setupPin),
+        ),
+      );
+      if (created == true && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('App Lock enabled (PIN + Biometric)')),
+        );
+      }
+      return;
+    }
+
+    // Disabling App Lock: confirm cleanly
+    final palette = context.palette;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: palette.card,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        title: const Text('Disable App Lock?'),
+        content: const Text(
+          'Zhot will open without asking for your 4-digit PIN or Fingerprint.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Disable'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await controller.disableAppLock();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('App Lock disabled')),
+        );
+      }
+    }
+  }
+
+  Future<void> _handleChangePin() async {
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => const AppLockScreen(mode: AppLockScreenMode.changePin),
+      ),
+    );
+    if (changed == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('4-digit PIN updated')),
       );
     }
   }
@@ -123,7 +185,134 @@ class _SettingsScreenState extends State<SettingsScreen> {
             return ListView(
               padding: EdgeInsets.fromLTRB(pad, 8, pad, 28),
               children: [
-                // 1. Appearance
+                // 1. Security — App Lock (PIN + Fingerprint)
+                const _SettingsGroupTitle(title: 'App Lock & Security'),
+                const SizedBox(height: 8),
+                ZhotSoftCard(
+                  borderRadius: 20,
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const _IconSquare(icon: LucideIcons.lock),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('App Lock', style: textTheme.titleSmall),
+                                Text(
+                                  controller.isAppLockEnabled
+                                      ? 'Protected with 4-digit PIN'
+                                      : 'Lock Zhot with PIN & Fingerprint',
+                                  style: textTheme.bodySmall,
+                                ),
+                              ],
+                            ),
+                          ),
+                          Switch.adaptive(
+                            value: controller.isAppLockEnabled,
+                            activeTrackColor: palette.accentSlate,
+                            onChanged: _handleAppLockToggle,
+                          ),
+                        ],
+                      ),
+                      if (controller.isAppLockEnabled) ...[
+                        const SizedBox(height: 12),
+                        const Divider(),
+                        if (controller.biometricAvailable) ...[
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              const _IconSquare(
+                                icon: LucideIcons.fingerprintPattern,
+                              ),
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Fingerprint / Face Unlock',
+                                      style: textTheme.titleSmall,
+                                    ),
+                                    Text(
+                                      'Unlock faster using device biometrics',
+                                      style: textTheme.bodySmall,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Switch.adaptive(
+                                value: controller.appLockBiometricEnabled,
+                                activeTrackColor: palette.accentSlate,
+                                onChanged:
+                                    controller.setAppLockBiometricEnabled,
+                              ),
+                            ],
+                          ),
+                        ],
+                        const SizedBox(height: 12),
+                        _SettingsActionRow(
+                          icon: LucideIcons.keyRound,
+                          title: 'Change 4-Digit PIN',
+                          subtitle: 'Update your App Lock passcode',
+                          onTap: _handleChangePin,
+                        ),
+                        const SizedBox(height: 14),
+                        Text(
+                          'Auto-Lock Delay',
+                          style: textTheme.labelMedium,
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: _lockTimeoutChoices.map((choice) {
+                            final active = controller.appLockTimeoutSeconds ==
+                                choice.seconds;
+                            return Expanded(
+                              child: Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 3),
+                                child: Material(
+                                  color: active
+                                      ? palette.obsidian
+                                      : palette.cardSubtle,
+                                  borderRadius: BorderRadius.circular(12),
+                                  child: InkWell(
+                                    onTap: () => controller
+                                        .setAppLockTimeoutSeconds(
+                                            choice.seconds),
+                                    borderRadius: BorderRadius.circular(12),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 10,
+                                      ),
+                                      child: Text(
+                                        choice.label,
+                                        textAlign: TextAlign.center,
+                                        style: textTheme.labelMedium?.copyWith(
+                                          color: active
+                                              ? palette.textOnObsidian
+                                              : palette.textPrimary,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          }).toList(growable: false),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 20),
+
+                // 2. Appearance
                 const _SettingsGroupTitle(title: 'Appearance'),
                 const SizedBox(height: 8),
                 ZhotSoftCard(
@@ -144,7 +333,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           children: [
                             Text('Dark Theme', style: textTheme.titleSmall),
                             Text(
-                              isDark ? 'Matte dark surface' : 'Soft light surface',
+                              isDark
+                                  ? 'Matte dark surface'
+                                  : 'Soft light surface',
                               style: textTheme.bodySmall,
                             ),
                           ],
@@ -160,7 +351,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 20),
 
-                // 2. Indexing & Auto-Cleaner
+                // 3. Indexing & Auto-Cleaner
                 const _SettingsGroupTitle(title: 'Indexing & Cleaner'),
                 const SizedBox(height: 8),
                 ZhotSoftCard(
@@ -196,7 +387,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           final active = controller.otpMaxAgeDays == days;
                           return Expanded(
                             child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 3),
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 3),
                               child: Material(
                                 color: active
                                     ? palette.obsidian
@@ -260,124 +452,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 20),
 
-                // 2b. Study Packs (Camera Boards & Notes Scanner)
-                const _SettingsGroupTitle(title: 'Study Packs & Board Scanner'),
-                const SizedBox(height: 8),
-                ZhotSoftCard(
-                  borderRadius: 20,
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const _IconSquare(icon: LucideIcons.graduationCap),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Camera Scan Range',
-                                  style: textTheme.titleSmall,
-                                ),
-                                Text(
-                                  'Auto-detect whiteboards, slides & notebooks (skips selfies)',
-                                  style: textTheme.bodySmall,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 14),
-                      Row(
-                        children: _cameraScanChoices.map((choice) {
-                          final active =
-                              controller.cameraScanMaxAgeDays == choice.days;
-                          return Expanded(
-                            child: Padding(
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 3),
-                              child: Material(
-                                color: active
-                                    ? palette.obsidian
-                                    : palette.cardSubtle,
-                                borderRadius: BorderRadius.circular(12),
-                                child: InkWell(
-                                  onTap: () => controller
-                                      .setCameraScanMaxAgeDays(choice.days),
-                                  borderRadius: BorderRadius.circular(12),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      vertical: 10,
-                                    ),
-                                    child: Text(
-                                      choice.label,
-                                      textAlign: TextAlign.center,
-                                      style: textTheme.labelMedium?.copyWith(
-                                        color: active
-                                            ? palette.textOnObsidian
-                                            : palette.textPrimary,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          );
-                        }).toList(growable: false),
-                      ),
-                      const SizedBox(height: 16),
-                      const Divider(),
-                      const SizedBox(height: 12),
-                      _SettingsActionRow(
-                        icon: LucideIcons.scanText,
-                        title: 'Re-scan Camera Boards',
-                        subtitle:
-                            '${controller.studyPacks.length} packs • ${controller.totalStudyPages} board pages',
-                        onTap: controller.studyScanProgress.isRunning
-                            ? null
-                            : () {
-                                controller.runCameraStudyScan(
-                                  clearSkipCache: true,
-                                );
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text('Camera board scan started'),
-                                  ),
-                                );
-                              },
-                      ),
-                    ],
-                  ),
-                ),
-                // 2c. Privacy & Biometric Vault
-                const SizedBox(height: 20),
-                const _SettingsGroupTitle(title: 'Privacy & Vault'),
-                const SizedBox(height: 8),
-                ZhotSoftCard(
-                  borderRadius: 20,
-                  padding: const EdgeInsets.all(16),
-                  child: _SettingsActionRow(
-                    icon: LucideIcons.lock,
-                    title: 'Biometric Private Vault',
-                    subtitle: controller.lockedCount == 0
-                        ? 'Lock sensitive bank slips, IDs & passwords'
-                        : '${controller.lockedCount} locked ${controller.lockedCount == 1 ? 'item' : 'items'} protected',
-                    onTap: () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => const PrivateVaultScreen(),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-                const SizedBox(height: 20),
-
-                // 3. App Updates & Version
+                // 4. App Updates & Version
                 const _SettingsGroupTitle(title: 'Updates & Version'),
                 const SizedBox(height: 8),
                 ZhotSoftCard(
@@ -448,7 +523,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 20),
 
-                // 4. About ThePhylax
+                // 5. About ThePhylax
                 const _SettingsGroupTitle(title: 'About'),
                 const SizedBox(height: 8),
                 ZhotSoftCard(
@@ -485,7 +560,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 28),
 
-                // Subtle Company Signature
                 Column(
                   children: [
                     Text(

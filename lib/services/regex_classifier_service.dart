@@ -151,16 +151,7 @@ class RegexClassifierService {
       );
     }
 
-    // 5. Study / Notes (dense text content: slides, articles, code, PDFs)
-    if (wordCount >= 30 || text.split('\n').length >= 7) {
-      return ClassificationResult(
-        category: ScreenshotCategory.notes,
-        isOtp: false,
-        entities: entities,
-      );
-    }
-
-    // 6. Visual / General fallback
+    // 5. Visual / General fallback
     return ClassificationResult(
       category: ScreenshotCategory.visual,
       isOtp: false,

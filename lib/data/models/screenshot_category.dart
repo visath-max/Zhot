@@ -34,12 +34,6 @@ enum ScreenshotCategory {
     shortLabel: 'Contacts',
     icon: LucideIcons.contactRound,
   ),
-  notes(
-    id: 'notes',
-    label: 'Study & Notes',
-    shortLabel: 'Notes',
-    icon: LucideIcons.fileText,
-  ),
   visual(
     id: 'visual',
     label: 'Visuals',
